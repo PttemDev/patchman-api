@@ -144,7 +144,7 @@ func (h *QARadarHandler) RunMRTests(c *gin.Context) {
 			drafts++
 		}
 	}
-	run, results, summary, err := h.runCases(c.Request.Context(), userID, lc.ws, active, envVars, env, ref, key)
+	run, results, summary, err := h.runCases(c.Request.Context(), userID, lc.ws, active, envVars, env, ref, key, snap.HeadSHA)
 	summary.Drafts = drafts
 	if err != nil && drafts > 0 {
 		err = fmt.Errorf("no active executable test cases — %d draft or inactive case(s) need review first (activate them in Test cases)", drafts)
@@ -153,12 +153,13 @@ func (h *QARadarHandler) RunMRTests(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	recordMREvent(h.db, lc.ws, lc.link.ID, in.IID, snap.HeadSHA, "tests_run", userID, "", gin.H{"runId": run.ID, "passed": summary.Passed, "failed": summary.Failed})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"testRun": serializeTestRun(run), "testCases": results, "summary": summary, "jiraKey": key, "headSha": snap.HeadSHA}})
 }
 
 // runCases executes the executable cases sequentially into one TestRun.
-func (h *QARadarHandler) runCases(ctx context.Context, userID string, ws *string, cases []models.TestCase, envVars map[string]string, env, ref, key string) (models.TestRun, []folderRunCaseResult, folderRunSummary, error) {
-	return qaRunCases(ctx, h.db, models.TestRun{UserID: userID, WorkspaceID: ws, Environment: env, MRRef: ref, JiraKey: key}, cases, envVars)
+func (h *QARadarHandler) runCases(ctx context.Context, userID string, ws *string, cases []models.TestCase, envVars map[string]string, env, ref, key, head string) (models.TestRun, []folderRunCaseResult, folderRunSummary, error) {
+	return qaRunCases(ctx, h.db, models.TestRun{UserID: userID, WorkspaceID: ws, Environment: env, MRRef: ref, JiraKey: key, HeadSHA: head}, cases, envVars)
 }
 
 // qaRunCases runs the executable cases into a new TestRun built from tmpl

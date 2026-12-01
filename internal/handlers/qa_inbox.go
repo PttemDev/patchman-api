@@ -97,16 +97,19 @@ func snoozeKey(it inboxItem) string {
 func inboxFromRadar(res *radarResult, userID string) []inboxItem {
 	items := []inboxItem{}
 	for _, m := range res.MRs {
+		me := res.Me[m.GitConnectionID]
 		// Fix checks: to run (open findings, new commits) or to apply (verdicts
 		// in, nothing sent yet). Own ref, so snoozing it leaves the review item.
-		if (m.OpenFindings > 0 || m.VerifyPending > 0) && containsFold(m.verifyOwners, userID) {
+		// They reach whoever ran / posted the review and, since QA_MR_LOOP_RFC
+		// D10, the MR's author: the fixes are theirs.
+		mine := me != "" && strings.EqualFold(m.Author.Username, me)
+		if (m.OpenFindings > 0 || m.VerifyPending > 0) && (containsFold(m.verifyOwners, userID) || mine) {
 			reason := "check " + strconv.Itoa(m.OpenFindings)
 			if m.OpenFindings == 0 {
 				reason = "apply " + strconv.Itoa(m.VerifyPending)
 			}
 			items = append(items, inboxItem{Ref: m.Ref + "#verify", Kind: "verify", Reason: reason, MR: m, Since: m.UpdatedAt})
 		}
-		me := res.Me[m.GitConnectionID]
 		if me == "" {
 			continue
 		}

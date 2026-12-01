@@ -3,6 +3,8 @@ package handlers
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 // The QA UI stores test-case tags as a comma-separated string, the type as one
@@ -105,4 +107,12 @@ func normalizeTestCaseSteps(s string) string {
 func nonEmptyList(v any) bool {
 	l, ok := v.([]any)
 	return ok && len(l) > 0
+}
+
+// agentMustDraft: a test case an AI agent writes over MCP for an MR or a Jira
+// issue stays a draft until a person activates it (QA_MR_LOOP_RFC D9). MR test
+// runs execute only active cases, so an agent can't put steps it drew from MR
+// text into a run on its own.
+func agentMustDraft(c *gin.Context, jiraKey, mrRef string) bool {
+	return noteSource(c) == noteSourceMCP && (strings.TrimSpace(jiraKey) != "" || strings.TrimSpace(mrRef) != "")
 }

@@ -16,6 +16,9 @@ type QAProjectLink struct {
 	JiraProjectKey   string  `gorm:"type:varchar(50)" json:"jiraProjectKey"`
 	KeyPattern       string  `gorm:"type:varchar(200)" json:"keyPattern"` // "" = PROJECT-123
 	TestEnvironment  string  `gorm:"type:varchar(36)" json:"testEnvironmentId"`
+	// RepoRules: read review rules and conventions from the repository's
+	// target branch for the AI (QA_AGENT_RULES_PLAN Q1.d-2); nil = on.
+	RepoRules *bool `json:"repoRules"`
 	// GitLab webhook secret (SHA-256 hex); the secret itself is shown once.
 	WebhookSecretHash string     `gorm:"type:varchar(64)" json:"-"`
 	WebhookAt         *time.Time `json:"webhookAt,omitempty"` // last event received
@@ -50,6 +53,9 @@ type QASettings struct {
 	// ReviewGuide: the team's review rules (conventions, risky areas,
 	// severity policy), given to every AI review / fix check (P4.a).
 	ReviewGuide string `gorm:"type:text" json:"reviewGuide"`
+	// GuideUpdatedBy: who saved ReviewGuide last (a check its own runner's
+	// rules shaped is shown on the round, QA_AGENT_RULES_PLAN K7).
+	GuideUpdatedBy string `gorm:"type:varchar(36)" json:"guideUpdatedBy,omitempty"`
 	// Timezone of DigestHour (IANA); "" = UTC.
 	Timezone string `gorm:"type:varchar(64)" json:"timezone"`
 	// DigestSentDay: the local day the channel digest last went out.
@@ -81,3 +87,42 @@ type QALinkConnectionMap struct {
 	JiraConnectionID string    `gorm:"type:varchar(36)" json:"jiraConnectionId"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
+
+// QAUserRules: one person's own rules for their CR + QA agent
+// (QA_AGENT_RULES_PLAN Q1.d-1). They apply only to checks that person's agent
+// runs, may add checks but never remove one, and are stored on each check so
+// the team can read them.
+type QAUserRules struct {
+	UserID string `gorm:"type:varchar(36);primaryKey" json:"userId"`
+	Body   string `gorm:"type:text" json:"body"`
+	// ExtraTools: comma-separated tool names allowed on top of the CR + QA
+	// ones when the person starts the agent by hand (never the night run).
+	ExtraTools string    `gorm:"type:text" json:"-"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// QARule is a team rule or skill of a QA space (QA_AGENT_RULES_PLAN
+// Q1.d-2): given to every CR + QA agent of the space's MRs — always (a rule
+// without paths), when a changed file matches AppliesTo / the MR's Jira
+// project is in JiraProjects, or, for a skill that doesn't match, listed by
+// name and description only. LinkID "" = every link of the space.
+type QARule struct {
+	ID          string  `gorm:"type:varchar(36);primaryKey" json:"id"`
+	UserID      string  `gorm:"type:varchar(36);index;not null" json:"userId"`
+	WorkspaceID *string `gorm:"type:varchar(36);index" json:"workspaceId,omitempty"`
+	LinkID      string  `gorm:"type:varchar(36);index" json:"linkId"`
+	Kind        string  `gorm:"type:varchar(10);not null" json:"kind"` // rule | skill
+	Name        string  `gorm:"type:varchar(120);not null" json:"name"`
+	Description string  `gorm:"type:varchar(500)" json:"description"`
+	Body        string  `gorm:"type:text" json:"body"`
+	// AppliesTo: globs, comma / newline separated ("" = no path filter).
+	AppliesTo    string    `gorm:"type:text" json:"appliesTo"`
+	JiraProjects string    `gorm:"type:varchar(500)" json:"jiraProjects"` // comma-separated keys
+	Enabled      bool      `json:"enabled"`
+	Version      int       `json:"version"`
+	UpdatedBy    string    `gorm:"type:varchar(36)" json:"updatedBy"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+func (r QARule) QAOwner() (string, *string) { return r.UserID, r.WorkspaceID }

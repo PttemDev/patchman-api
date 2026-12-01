@@ -19,10 +19,11 @@ type qaVerifyContextIn struct {
 	LinkID string `json:"linkId" jsonschema:"QA link id (qa_review_queue)"`
 	IID    int64  `json:"iid" jsonschema:"MR / PR number"`
 	Claim  bool   `json:"claim,omitempty" jsonschema:"claim the fix check at the MR's head commit (needed before qa_submit_verification)"`
+	Note   string `json:"note,omitempty" jsonschema:"a note from the person for this run (only what they asked you to add)"`
 }
 
 type qaVerdictIn struct {
-	FindingID string `json:"findingId"`
+	FindingID string `json:"findingId" jsonschema:"the findingId exactly as qa_verify_context printed it (findings of older reviews look like <reviewId>/<id>)"`
 	Verdict   string `json:"verdict" jsonschema:"fixed | not_fixed | partly | obsolete"`
 	Evidence  string `json:"evidence" jsonschema:"one line: file:line or what changed"`
 }
@@ -35,7 +36,7 @@ type qaVerifySubmitIn struct {
 }
 
 func registerQAVerifyTools(s *mcpsdk.Server, c *caller) {
-	regCtx(s, "qa_verify_context", "Fix check of an MR: the findings an earlier AI review posted that are still open (with the GitLab thread's resolved flag), the changes made since that review, and the team's review guide. With claim=true it claims the check and returns verificationId."+qaReviewNote,
+	regCtx(s, "qa_verify_context", "Fix check of an MR: the findings earlier AI reviews posted that are still open (all of them, with the GitLab thread's resolved flag), the changes made since the oldest of those reviews, and the team's review guide. With claim=true it claims the check and returns verificationId."+qaReviewNote,
 		func(ctx context.Context, in qaVerifyContextIn) (int, string) {
 			if strings.TrimSpace(in.LinkID) == "" || in.IID <= 0 {
 				return 400, `{"error":"linkId and iid are required"}`
@@ -43,6 +44,9 @@ func registerQAVerifyTools(s *mcpsdk.Server, c *caller) {
 			q := url.Values{"linkId": {in.LinkID}, "iid": {strconv.FormatInt(in.IID, 10)}}
 			if in.Claim {
 				q.Set("claim", "1")
+			}
+			if n := strings.TrimSpace(in.Note); n != "" {
+				q.Set("note", n)
 			}
 			code, body := c.cloudOrLocalCtx(ctx, "GET", withQuery("/api/qa/verify-context", q), nil)
 			if code != 200 {
@@ -97,6 +101,7 @@ func compactVerifyContext(body string) string {
 				Body     string `json:"body"`
 				Resolved *bool  `json:"threadResolved"`
 				Previous string `json:"previousVerdict"`
+				RaisedAt string `json:"raisedAt"`
 			} `json:"findings"`
 			Files []struct {
 				Path   string `json:"path"`
@@ -104,7 +109,6 @@ func compactVerifyContext(body string) string {
 				Diff   string `json:"diff"`
 			} `json:"files"`
 			Omitted      []string `json:"omittedFiles"`
-			TeamGuide    string   `json:"teamGuide"`
 			Guidance     string   `json:"guidance"`
 			Redactions   int      `json:"redactions"`
 			CompareNote  string   `json:"compareNote"`
@@ -134,15 +138,16 @@ func compactVerifyContext(body string) string {
 	if d.Guidance != "" {
 		b.WriteString("\n## How to check\n" + d.Guidance + "\n")
 	}
-	if strings.TrimSpace(d.TeamGuide) != "" {
-		b.WriteString("\n## Team review guide (from the team, follow it)\n" + d.TeamGuide + "\n")
-	}
+	writeQARules(&b, body)
 	if d.CompareNote != "" {
 		b.WriteString("\n## Note\n" + d.CompareNote + "\n")
 	}
 	b.WriteString("\n## Findings to check\n")
 	for _, f := range d.Findings {
 		fmt.Fprintf(&b, "- findingId=%s [%s] %s:%d %s\n  %s\n", f.ID, f.Severity, f.File, f.Line, f.Title, strings.ReplaceAll(f.Body, "\n", " "))
+		if f.RaisedAt != "" {
+			fmt.Fprintf(&b, "  (raised at %s: judge only changes after it)\n", short(f.RaisedAt))
+		}
 		if f.Resolved != nil {
 			fmt.Fprintf(&b, "  (GitLab thread resolved by people: %v)\n", *f.Resolved)
 		}

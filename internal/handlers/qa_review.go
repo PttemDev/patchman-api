@@ -13,10 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"patchman-be/internal/jira"
 	"patchman-be/internal/models"
 	"patchman-be/internal/notecards"
-	"patchman-be/internal/qalink"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -356,9 +354,10 @@ func reviewDTO(r *models.MRReview) gin.H {
 	}
 	return gin.H{
 		"id": r.ID, "workspaceId": r.WorkspaceID, "linkId": r.LinkID, "gitConnectionId": r.GitConnectionID, "provider": r.Provider,
-		"project": r.Project, "iid": r.IID, "headSha": r.HeadSHA, "title": r.Title, "webUrl": r.WebURL, "status": r.Status,
+		"project": r.Project, "iid": r.IID, "headSha": r.HeadSHA, "title": r.Title, "webUrl": r.WebURL, "status": r.Status, "kind": r.Kind, "baseSha": r.BaseSHA,
 		"claimedBy": r.ClaimedBy, "agent": r.Agent, "model": r.Model, "summary": r.Summary, "findings": fs, "counts": counts,
 		"authorUsername": r.AuthorUsername, "reviewerUsernames": reviewers, "postedAt": r.PostedAt, "postedBy": r.PostedBy,
+		"rules":     rulesOf(r.RulesJSON),
 		"createdAt": r.CreatedAt, "updatedAt": r.UpdatedAt,
 	}
 }
@@ -386,14 +385,18 @@ type queueItem struct {
 	WebURL          string `json:"webUrl"`
 	Reason          string `json:"reason"` // reviewer | mine | open
 	ClaimBy         string `json:"claimedBy,omitempty"`
-	// Kind: review (no review at head) | verify (check fixes of posted findings).
+	// Kind: round (rounds=1: one check per push) | review (no review at head)
+	// | verify (check fixes of posted findings).
 	Kind         string `json:"kind"`
 	OpenFindings int    `json:"openFindings,omitempty"`
 }
 
-// ReviewQueue — GET /api/qa/review-queue?workspaceId=&mine=1: open, non-
-// draft MRs with no review at their head SHA. MRs where I'm a reviewer come
-// first, then my own, then the rest (mine=1 keeps only the first two).
+// ReviewQueue — GET /api/qa/review-queue?workspaceId=&mine=1&rounds=1: open,
+// non-draft MRs with work for an agent at their head SHA. MRs where I'm a
+// reviewer come first, then my own, then the rest (mine=1 keeps only the
+// first two). With rounds=1 (QA_MR_LOOP_RFC Q1.b) each push is one "round"
+// item (verdicts on open findings + the new changes); without it, the old
+// "review" + "verify" items, for agents installed before rounds.
 func (h *QARadarHandler) ReviewQueue(c *gin.Context) {
 	res, ok := h.result(c)
 	if !ok {
@@ -401,6 +404,7 @@ func (h *QARadarHandler) ReviewQueue(c *gin.Context) {
 	}
 	userID := c.GetString("userID")
 	onlyMine := c.Query("mine") == "1"
+	rounds := c.Query("rounds") == "1"
 	reviewed := map[string]models.MRReview{}
 	var rows []models.MRReview
 	linkIDs := []string{}
@@ -413,15 +417,39 @@ func (h *QARadarHandler) ReviewQueue(c *gin.Context) {
 	for _, r := range rows {
 		reviewed[reviewRef(r.LinkID, r.IID)+"@"+r.HeadSHA] = r
 	}
+	// Fix checks someone's agent is running now (a round claims the head's
+	// check too): hidden from others, shown as claimed to the claimer.
+	checking := map[string]string{}
+	if len(linkIDs) > 0 {
+		var vrows []models.MRVerification
+		h.db.Where("link_id IN ? AND status = ?", linkIDs, "claimed").Find(&vrows)
+		for _, v := range vrows {
+			if h.now().Sub(v.UpdatedAt) < reviewClaimTTL {
+				checking[reviewRef(v.LinkID, v.IID)+"@"+v.HeadSHA] = v.ClaimedBy
+			}
+		}
+	}
 	items := []queueItem{}
 	now := h.now()
 	for _, m := range res.MRs {
 		if m.Draft || m.HeadSHA == "" {
 			continue
 		}
-		// Fix checks: posted findings + new commits, not checked yet.
-		if m.OpenFindings > 0 {
-			me := strings.ToLower(res.Me[m.GitConnectionID])
+		me := strings.ToLower(res.Me[m.GitConnectionID])
+		// The row at head: active unless discarded or an expired claim.
+		head, hasHead := reviewed[reviewRef(m.LinkID, m.IID)+"@"+m.HeadSHA]
+		claim, mineFresh := "", false
+		if hasHead {
+			fresh := head.Status == "claimed" && now.Sub(head.UpdatedAt) < reviewClaimTTL
+			if head.Status == "discarded" || (head.Status == "claimed" && !fresh) {
+				hasHead = false
+			} else if fresh {
+				claim, mineFresh = head.ClaimedBy, head.ClaimedBy == userID
+			}
+		}
+		// Fix checks: posted findings + new commits, not checked yet. In round
+		// mode only when a full review (made before rounds) holds the head.
+		if m.OpenFindings > 0 && (!rounds || (hasHead && head.Kind == "")) {
 			reason := "open"
 			switch {
 			case containsFold(m.verifyOwners, userID) || (me != "" && hasUser(m.Reviewers, me)):
@@ -429,24 +457,15 @@ func (h *QARadarHandler) ReviewQueue(c *gin.Context) {
 			case me != "" && strings.EqualFold(m.Author.Username, me):
 				reason = "mine"
 			}
-			if !onlyMine || reason != "open" {
+			by := checking[reviewRef(m.LinkID, m.IID)+"@"+m.HeadSHA]
+			if (!onlyMine || reason != "open") && (by == "" || by == userID) {
 				items = append(items, queueItem{LinkID: m.LinkID, GitConnectionID: m.GitConnectionID, Project: m.Project, Provider: m.Provider, IID: m.IID,
-					HeadSHA: m.HeadSHA, Title: m.Title, Author: m.Author.Username, WebURL: m.WebURL, Reason: reason, Kind: "verify", OpenFindings: m.OpenFindings})
+					HeadSHA: m.HeadSHA, Title: m.Title, Author: m.Author.Username, WebURL: m.WebURL, Reason: reason, ClaimBy: by, Kind: "verify", OpenFindings: m.OpenFindings})
 			}
 		}
-		claim := ""
-		if r, ok := reviewed[reviewRef(m.LinkID, m.IID)+"@"+m.HeadSHA]; ok {
-			fresh := r.Status == "claimed" && now.Sub(r.UpdatedAt) < reviewClaimTTL
-			if r.Status != "discarded" && !(r.Status == "claimed" && !fresh) {
-				if !(fresh && r.ClaimedBy == userID) {
-					continue
-				}
-			}
-			if fresh {
-				claim = r.ClaimedBy
-			}
+		if hasHead && !mineFresh {
+			continue
 		}
-		me := strings.ToLower(res.Me[m.GitConnectionID])
 		reason := "open"
 		switch {
 		case me != "" && hasUser(m.Reviewers, me):
@@ -457,8 +476,12 @@ func (h *QARadarHandler) ReviewQueue(c *gin.Context) {
 		if onlyMine && reason == "open" {
 			continue
 		}
+		kind := "review"
+		if rounds && (!hasHead || head.Kind == "round") {
+			kind = "round"
+		}
 		items = append(items, queueItem{LinkID: m.LinkID, GitConnectionID: m.GitConnectionID, Project: m.Project, Provider: m.Provider, IID: m.IID, HeadSHA: m.HeadSHA,
-			Title: m.Title, Author: m.Author.Username, WebURL: m.WebURL, Reason: reason, ClaimBy: claim, Kind: "review"})
+			Title: m.Title, Author: m.Author.Username, WebURL: m.WebURL, Reason: reason, ClaimBy: claim, Kind: kind, OpenFindings: m.OpenFindings})
 	}
 	rank := map[string]int{"reviewer": 0, "mine": 1, "open": 2}
 	sort.SliceStable(items, func(a, b int) bool { return rank[items[a].Reason] < rank[items[b].Reason] })
@@ -576,10 +599,6 @@ func (h *QARadarHandler) MRContext(c *gin.Context) {
 		return out
 	}
 
-	// Files within the budget; the rest listed as omitted.
-	files := []mrFile{}
-	omitted := []string{}
-	budget := reviewDiffBudget
 	// ?file=<path> reads one file in full (up to the per-file cap), for an
 	// agent following up on a file the first context left out.
 	if one := c.Query("file"); one != "" {
@@ -591,24 +610,7 @@ func (h *QARadarHandler) MRContext(c *gin.Context) {
 		}
 		snap.Files = kept
 	}
-	for i, f := range snap.Files {
-		if i >= reviewMaxFiles {
-			omitted = append(omitted, f.Path)
-			continue
-		}
-		d := red(f.Diff)
-		if len(d) > reviewFileBudget {
-			d, f.Truncated = d[:reviewFileBudget], true
-		}
-		if budget-len(d) < 0 {
-			f.Diff = ""
-			omitted = append(omitted, f.Path)
-			continue
-		}
-		budget -= len(d)
-		f.Diff = d
-		files = append(files, f)
-	}
+	files, omitted := budgetFiles(snap.Files, red)
 	desc, _ := capRunes(red(snap.Description), reviewTextCap)
 	commits := []string{}
 	for _, m := range snap.Commits {
@@ -624,77 +626,27 @@ func (h *QARadarHandler) MRContext(c *gin.Context) {
 		"commits":      commits,
 		"redactions":   0,
 		"severities":   strings.Split(reviewSeverityList, ","),
-		"teamGuide":    h.spaceGuide(userID, lc.ws),
 		"guidance":     "Review for correctness, security and missing tests against the Jira acceptance criteria. Report only real problems; blocker/major first. Each finding: severity, file, line (new side), title, body, optional suggestion. Do not repeat earlier findings that were rejected.",
 	}
 
-	// Jira issue with acceptance criteria.
-	key := ""
-	if lc.link.JiraProjectKey != "" {
-		key = qalink.ExtractJiraKey(snap.Title, snap.SourceBranch, snap.Description, []string{lc.link.JiraProjectKey}, lc.link.KeyPattern)
-	}
-	if key != "" && lc.link.JiraConnectionID != "" {
-		if jc, _, err := h.jira.loadAccessible(lc.link.JiraConnectionID, userID); err == nil {
-			if cl, err := h.jira.client(*jc); err == nil {
-				opt := jira.IssueOptions{AcceptanceFieldID: jiraOpt(*jc, "acFieldId")}
-				if is, err := cl.Issue(ctx, key, opt); err == nil {
-					ac := ""
-					if is.AcceptanceCriteria != nil {
-						ac = red(*is.AcceptanceCriteria)
-					}
-					d, _ := capRunes(red(is.Description), reviewTextCap)
-					out["jira"] = gin.H{"key": is.Key, "summary": red(is.Summary), "status": is.Status, "statusCategory": is.StatusCategory, "acceptanceCriteria": ac, "description": d, "url": is.WebURL}
-				} else {
-					out["jira"] = gin.H{"key": key, "error": err.Error()}
-				}
-			}
-		} else {
-			out["jira"] = gin.H{"key": key, "error": "You can't use this link's Jira connection"}
-		}
-	}
-
-	// Linked test cases (by MR ref or Jira key), visible in the link's space.
-	var cases []models.TestCase
-	q := h.db.Where("mr_ref = ?", reviewRef(lc.link.ID, iid))
-	if key != "" {
-		q = h.db.Where("mr_ref = ? OR jira_key = ?", reviewRef(lc.link.ID, iid), key)
-	}
-	if lc.ws != nil {
-		q = q.Where("workspace_id = ?", *lc.ws)
-	} else {
-		q = q.Where("user_id = ? AND (workspace_id IS NULL OR workspace_id = '')", userID)
-	}
-	q.Limit(50).Find(&cases)
-	tc := []gin.H{}
-	for _, t := range cases {
-		tc = append(tc, gin.H{"id": t.ID, "title": t.Title, "status": t.Status, "jiraKey": t.JiraKey, "mrRef": t.MRRef})
-	}
-	out["testCases"] = tc
-
-	// Earlier reviews of this MR (other commits).
-	var prev []models.MRReview
-	h.db.Where("link_id = ? AND iid = ? AND head_sha <> ? AND status IN ?", lc.link.ID, iid, snap.HeadSHA, []string{"draft", "posted", "stale"}).
-		Order("created_at DESC").Limit(5).Find(&prev)
-	pv := []gin.H{}
-	for i := range prev {
-		fs := []gin.H{}
-		for _, f := range reviewFindings(&prev[i]) {
-			fs = append(fs, gin.H{"severity": f.Severity, "file": f.File, "line": f.Line, "title": f.Title, "status": f.Status})
-		}
-		pv = append(pv, gin.H{"headSha": prev[i].HeadSHA, "status": prev[i].Status, "summary": prev[i].Summary, "findings": fs})
-	}
-	out["previousReviews"] = pv
+	h.mrContextExtras(ctx, userID, lc, iid, snap, red, out)
+	rules, rn, _ := h.composeRulesFor(ctx, c, userID, lc, snap, append(filePaths(files), omitted...))
+	redactions += rn
+	applyRules(out, rules)
 
 	if c.Query("claim") == "1" {
 		r, code, msg := h.claimReview(userID, agent, lc, iid, snap)
 		switch {
 		case code == 0:
+			h.saveRules(rules, r.ID, "")
 			out["review"] = gin.H{"id": r.ID, "status": r.Status, "claimed": true}
 		case r != nil:
 			out["review"] = gin.H{"id": r.ID, "status": r.Status, "claimed": false, "note": msg}
 		default:
 			out["review"] = gin.H{"claimed": false, "note": msg}
 		}
+	} else {
+		h.recordContextRules(userID, rules, lc.link.ID, iid, snap.HeadSHA, false)
 	}
 	out["redactions"] = redactions
 	h.audit(userID, nil, lc.link.ID, iid, snap.HeadSHA, "context", agent, "", fmt.Sprintf("%d files, %d omitted, %d redactions", len(files), len(omitted), redactions))
@@ -711,16 +663,9 @@ func nonNil(s []string) []string {
 // ── submit ────────────────────────────────────────────────────────────
 
 type submitInput struct {
-	Summary  string `json:"summary"`
-	Model    string `json:"model"`
-	Findings []struct {
-		Severity   string `json:"severity"`
-		File       string `json:"file"`
-		Line       int    `json:"line"`
-		Title      string `json:"title"`
-		Body       string `json:"body"`
-		Suggestion string `json:"suggestion"`
-	} `json:"findings"`
+	Summary  string      `json:"summary"`
+	Model    string      `json:"model"`
+	Findings []findingIn `json:"findings"`
 }
 
 // Submit — POST /api/qa/reviews/:id/submit (the claimer's agent).
@@ -734,6 +679,10 @@ func (h *QARadarHandler) Submit(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Only the person who claimed this review can submit it"})
 		return
 	}
+	if r.Kind == "round" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "This is a round check; submit it with qa_submit_round (verdicts on the open findings + new findings)"})
+		return
+	}
 	if r.Status != "claimed" && r.Status != "draft" {
 		c.JSON(http.StatusConflict, gin.H{"error": "This review is " + r.Status})
 		return
@@ -743,33 +692,14 @@ func (h *QARadarHandler) Submit(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if len(in.Findings) > reviewMaxFindings {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("At most %d findings", reviewMaxFindings)})
+	fs, err := parseFindings(in.Findings)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	fs := make([]models.ReviewFinding, 0, len(in.Findings))
-	for i, f := range in.Findings {
-		sev := strings.ToLower(strings.TrimSpace(f.Severity))
-		if _, ok := reviewSeverities[sev]; !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("finding %d: severity must be one of %s", i+1, reviewSeverityList)})
-			return
-		}
-		title, _ := capRunes(strings.TrimSpace(f.Title), 300)
-		if title == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("finding %d: title is required", i+1)})
-			return
-		}
-		body, _ := capRunes(f.Body, reviewFindingCap)
-		sug, _ := capRunes(f.Suggestion, reviewFindingCap)
-		title, _ = notecards.Redact(title)
-		body, _ = notecards.Redact(body)
-		sug, _ = notecards.Redact(sug)
-		line := f.Line
-		if line < 0 {
-			line = 0
-		}
-		fs = append(fs, models.ReviewFinding{ID: strconv.Itoa(i + 1), Severity: sev, File: strings.TrimSpace(f.File), Line: line,
-			Title: title, Body: body, Suggestion: sug, Status: "pending"})
+	// Ids follow the submitted order (as before rounds), then sort by severity.
+	for i := range fs {
+		fs[i].ID = strconv.Itoa(i + 1)
 	}
 	sort.SliceStable(fs, func(a, b int) bool { return reviewSeverities[fs[a].Severity] < reviewSeverities[fs[b].Severity] })
 	summary, _ := capRunes(in.Summary, reviewTextCap)
@@ -795,6 +725,7 @@ func (h *QARadarHandler) Submit(c *gin.Context) {
 		return
 	}
 	h.audit(userID, &r, r.LinkID, r.IID, r.HeadSHA, "submit", r.Agent, r.Model, fmt.Sprintf("%d findings", len(fs)))
+	recordMREvent(h.db, r.WorkspaceID, r.LinkID, r.IID, r.HeadSHA, "round_checked", userID, r.Agent, gin.H{"kind": "review", "new": len(fs)})
 	invalidateQACaches(userID, r.WorkspaceID)
 	c.JSON(http.StatusOK, gin.H{"data": reviewDTO(&r)})
 }
@@ -1028,6 +959,9 @@ func (h *QARadarHandler) Discard(c *gin.Context) {
 	}
 	r.Status = "discarded"
 	h.db.Save(&r)
+	if r.Kind == "round" {
+		h.undoRound(&r)
+	}
 	invalidateQACaches(userID, r.WorkspaceID)
 	h.audit(userID, &r, r.LinkID, r.IID, r.HeadSHA, "discard", "", "", "")
 	c.JSON(http.StatusOK, gin.H{"data": reviewDTO(&r)})
@@ -1113,6 +1047,9 @@ func (h *QARadarHandler) Post(c *gin.Context) {
 	h.db.Save(&r)
 	invalidateQACaches(userID, r.WorkspaceID)
 	h.audit(userID, &r, r.LinkID, r.IID, r.HeadSHA, "post", "", "", fmt.Sprintf("%d posted, %d failed", posted, failed))
+	if posted > 0 {
+		recordMREvent(h.db, r.WorkspaceID, r.LinkID, r.IID, r.HeadSHA, "posted", userID, "", gin.H{"posted": posted})
+	}
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"review": reviewDTO(&r), "posted": posted, "failed": failed}})
 }
 

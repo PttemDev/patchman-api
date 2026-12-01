@@ -17,6 +17,13 @@ type MRReview struct {
 	HeadSHA         string  `gorm:"type:varchar(64);uniqueIndex:idx_mr_review_sha;not null" json:"headSha"`
 	Title           string  `gorm:"type:varchar(500)" json:"title"`
 	WebURL          string  `gorm:"type:text" json:"webUrl"`
+	// Kind: "" = a full review (P1), "round" = a round check (QA_MR_LOOP_RFC
+	// Q1.b: verdicts on every open finding + a look at what changed since the
+	// last check). One row per (link, iid, SHA) either way.
+	Kind string `gorm:"type:varchar(10)" json:"kind,omitempty"`
+	// BaseSHA: the MR's base commit when the row was claimed; a different
+	// base later means a rebase, so the next round reads the whole diff.
+	BaseSHA string `gorm:"type:varchar(64)" json:"baseSha,omitempty"`
 	// Status: claimed | draft | posted | discarded | stale.
 	Status    string `gorm:"type:varchar(20);index;not null" json:"status"`
 	ClaimedBy string `gorm:"type:varchar(36);index" json:"claimedBy"`
@@ -25,6 +32,9 @@ type MRReview struct {
 	Summary   string `gorm:"type:text" json:"summary"`
 	// FindingsJSON: []ReviewFinding.
 	FindingsJSON string `gorm:"type:text" json:"-"`
+	// RulesJSON: qaskill.Record — the rules the agent was given when it
+	// claimed this check (QA_AGENT_RULES_PLAN Q1.d-1).
+	RulesJSON string `gorm:"type:text" json:"-"`
 	// MR people at context time (O3 approvers): author + reviewers usernames.
 	AuthorUsername    string     `gorm:"type:varchar(200)" json:"authorUsername"`
 	ReviewerUsernames string     `gorm:"type:text" json:"-"` // comma-separated
@@ -58,6 +68,11 @@ type ReviewFinding struct {
 	VerifiedSHA string `json:"verifiedSha,omitempty"`
 	// Resolved: the GitLab thread was resolved from PatchMan after a verified fix.
 	Resolved bool `json:"resolved,omitempty"`
+	// CarriedFrom: an unposted finding of an earlier round judged not fixed,
+	// copied into this round ("<reviewId>/<id>") so it can be decided and
+	// posted at the current commit. CarriedTo: the copy, on the original.
+	CarriedFrom string `json:"carriedFrom,omitempty"`
+	CarriedTo   string `json:"carriedTo,omitempty"`
 }
 
 // FindingOpen: a posted finding still waiting for a fix to be verified.
@@ -100,19 +115,48 @@ type MRVerification struct {
 	Model     string `gorm:"type:varchar(100)" json:"model"`
 	Summary   string `gorm:"type:text" json:"summary"`
 	// VerdictsJSON: []FindingVerdict.
-	VerdictsJSON string    `gorm:"type:text" json:"-"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	VerdictsJSON string `gorm:"type:text" json:"-"`
+	// RulesJSON: qaskill.Record given at claim time.
+	RulesJSON string    `gorm:"type:text" json:"-"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 func (v MRVerification) QAOwner() (string, *string) { return v.ClaimedBy, v.WorkspaceID }
 
 // FindingVerdict is the agent's verdict on one finding.
 type FindingVerdict struct {
+	// FindingID as the fix check named it: the bare id for the check's own
+	// review, "<reviewId>/<id>" for another review of the MR.
 	FindingID string `json:"findingId"`
-	Verdict   string `json:"verdict"` // fixed | not_fixed | partly | obsolete
-	Evidence  string `json:"evidence"`
+	// ReviewID: the review the finding belongs to ("" on checks made before
+	// multi-review checks = the check's ReviewID).
+	ReviewID string `json:"reviewId,omitempty"`
+	Verdict  string `json:"verdict"` // fixed | not_fixed | partly | obsolete
+	Evidence string `json:"evidence"`
 	// Applied: resolved | replied | "" (what a person sent to GitLab).
 	Applied    string `json:"applied,omitempty"`
 	ApplyError string `json:"applyError,omitempty"`
+}
+
+// QAMREvent is one thing that happened on an MR, for its round timeline
+// (QA_MR_LOOP_RFC Q1.b): a check submitted, findings posted, verdicts
+// applied, tests run, approved, merged, or (GitHub) a new head seen. The
+// security record stays in MRReviewAudit.
+type QAMREvent struct {
+	ID          string  `gorm:"type:varchar(36);primaryKey" json:"id"`
+	WorkspaceID *string `gorm:"type:varchar(36);index" json:"workspaceId,omitempty"`
+	LinkID      string  `gorm:"type:varchar(36);index:idx_qa_mr_event_mr;uniqueIndex:idx_qa_mr_event_seen;not null" json:"linkId"`
+	IID         int64   `gorm:"column:iid;index:idx_qa_mr_event_mr;uniqueIndex:idx_qa_mr_event_seen;not null" json:"iid"`
+	SHA         string  `gorm:"type:varchar(64);uniqueIndex:idx_qa_mr_event_seen" json:"sha"`
+	// Kind: round_checked | posted | verdicts_applied | tests_run | approved |
+	// merged | round_seen.
+	Kind string `gorm:"type:varchar(20);not null" json:"kind"`
+	// SeenKey makes round_seen unique per (link, iid, SHA); "" (NULL-like
+	// distinct values) for every other kind.
+	SeenKey *string   `gorm:"type:varchar(12);uniqueIndex:idx_qa_mr_event_seen" json:"-"`
+	UserID  string    `gorm:"type:varchar(36)" json:"userId,omitempty"`
+	Agent   string    `gorm:"type:varchar(60)" json:"agent,omitempty"`
+	Detail  string    `gorm:"type:text" json:"detail,omitempty"` // small JSON
+	At      time.Time `gorm:"index:idx_qa_mr_event_mr" json:"at"`
 }

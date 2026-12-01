@@ -346,6 +346,7 @@ func BuildServerFor(engine *gin.Engine, jwtSecret, userID string, scopes mcpscop
 		registerQAReviewTools(s, c, scopes.Allows(mcpscope.GroupJira))
 		registerQASetupTools(s, c, scopes.Allows(mcpscope.GroupJira))
 		registerQAVerifyTools(s, c)
+		registerQARoundTools(s, c, scopes.Allows(mcpscope.GroupJira))
 	}
 	if PluginTools != nil {
 		PluginTools(s, c.callCtx, scopes.Allows)

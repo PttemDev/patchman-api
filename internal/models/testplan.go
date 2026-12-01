@@ -30,8 +30,10 @@ type TestRun struct {
 	WorkspaceID *string `gorm:"type:varchar(36);index" json:"workspaceId,omitempty"`
 	Environment string  `gorm:"type:varchar(255)" json:"environment"`
 	// CR + QA Hub (P2): the MR ("<linkId>:<iid>") and Jira issue this run tested.
-	MRRef       string     `gorm:"type:varchar(80);index" json:"mrRef,omitempty"`
-	JiraKey     string     `gorm:"type:varchar(50)" json:"jiraKey,omitempty"`
+	MRRef   string `gorm:"type:varchar(80);index" json:"mrRef,omitempty"`
+	JiraKey string `gorm:"type:varchar(50)" json:"jiraKey,omitempty"`
+	// HeadSHA: the MR commit an MR test run tested (its round, QA_MR_LOOP_RFC Q1.b).
+	HeadSHA     string     `gorm:"type:varchar(64)" json:"headSha,omitempty"`
 	Status      string     `gorm:"type:varchar(20);default:'running'" json:"status"` // running/completed
 	Results     string     `gorm:"type:text" json:"results"`                         // JSON [{testCaseId, status, notes, duration}]
 	StartedAt   time.Time  `json:"startedAt"`

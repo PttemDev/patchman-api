@@ -119,10 +119,14 @@ func (h *QASettingsHandler) Put(c *gin.Context) {
 		*dst = t
 		return true
 	}
+	oldGuide := s.ReviewGuide
 	if !setText(&s.ReviewGuide, in.ReviewGuide, 8000) || !setText(&s.SourcePatterns, in.SourcePatterns, 4000) || !setText(&s.TestPatterns, in.TestPatterns, 4000) ||
 		!setText(&s.DisabledSignals, in.DisabledSignals, 500) || !setText(&s.TestStatuses, in.TestStatuses, 500) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "A setting is too long"})
 		return
+	}
+	if s.ReviewGuide != oldGuide {
+		s.GuideUpdatedBy = userID
 	}
 	if in.Timezone != nil {
 		if _, err := time.LoadLocation(*in.Timezone); err != nil || len(*in.Timezone) > 64 {
@@ -232,4 +236,7 @@ func resetQACaches() {
 	for _, m := range []*sync.Map{&radarResults, &inboxJiraCache, &detailCache, &radarAuditAt} {
 		m.Range(func(k, _ any) bool { m.Delete(k); return true })
 	}
+	repoFilesMu.Lock()
+	repoFilesCache = map[string]repoFilesEntry{}
+	repoFilesMu.Unlock()
 }

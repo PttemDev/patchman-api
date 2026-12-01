@@ -87,6 +87,8 @@ var toolKinds = map[string]toolKind{
 	"qa_review_queue": readRemote, "qa_mr_context": addRemote, // reads remote; claim=true records a claim
 	"qa_submit_review":  updateLocal, // replaces the draft
 	"qa_verify_context": addRemote, "qa_submit_verification": updateLocal,
+	"qa_round_context": addRemote, "qa_submit_round": updateLocal, // round claim; round submit (Hub only)
+	"qa_rules": readLocal, // a team rule / skill text
 	"qa_setup": readLocal, "jira_projects": readRemote,
 	"qa_link_save": updateLocal, "qa_link_delete": deleteLocal, "qa_link_my_connection": updateLocal,
 	"qa_settings_save": updateLocal, "qa_schedule_save": updateLocal, "qa_schedule_delete": deleteLocal,
@@ -139,4 +141,12 @@ func annotationsFor(name string) *mcpsdk.ToolAnnotations {
 		a.DestructiveHint = &d
 	}
 	return a
+}
+
+// PatchManToolReadOnly reports whether name is a known PatchMan MCP tool and
+// whether it only reads (used to vet a person's extra allowed tools for the
+// CR + QA agent: only reading tools may be added).
+func PatchManToolReadOnly(name string) (known, readOnly bool) {
+	k, ok := toolKinds[name]
+	return ok, ok && k&kRead != 0
 }

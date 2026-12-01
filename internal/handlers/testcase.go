@@ -91,6 +91,9 @@ func (h *TestCaseHandler) Create(c *gin.Context) {
 	if status == "" {
 		status = "draft"
 	}
+	if agentMustDraft(c, input.JiraKey, input.MRRef) {
+		status = "draft"
+	}
 
 	newID, ok := pickID(input.ID)
 	if !ok {
@@ -195,6 +198,19 @@ func (h *TestCaseHandler) Update(c *gin.Context) {
 	}
 	if input.Status != nil {
 		updates["status"] = *input.Status
+	}
+	// D9 (QA_MR_LOOP_RFC): an agent's change to the status, steps or link of
+	// a case linked to an MR / Jira issue leaves it a draft (linking an active
+	// case too); a person activates it.
+	jiraKey, mrRef := tc.JiraKey, tc.MRRef
+	if input.JiraKey != nil {
+		jiraKey = *input.JiraKey
+	}
+	if input.MRRef != nil {
+		mrRef = *input.MRRef
+	}
+	if (input.Status != nil || input.Steps != nil || input.JiraKey != nil || input.MRRef != nil) && agentMustDraft(c, jiraKey, mrRef) {
+		updates["status"] = "draft"
 	}
 
 	if err := h.db.Model(&tc).Updates(updates).Error; err != nil {

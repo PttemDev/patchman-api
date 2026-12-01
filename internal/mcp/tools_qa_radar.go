@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
+
+	"patchman-be/internal/qalink"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -19,15 +22,18 @@ import (
 type qaRadarIn struct {
 	WorkspaceID string `json:"workspaceId,omitempty" jsonschema:"QA space: a workspace id (see the Hub's space picker); empty = your personal space"`
 	Mine        bool   `json:"mine,omitempty" jsonschema:"true = your Inbox (MRs waiting for your review, your stuck MRs, Jira issues in a test status assigned to you)"`
-	Signal      string `json:"signal,omitempty" jsonschema:"only MRs with this signal: stuck | awaitingReview | noJira | jiraMismatch | noTests | large | collision | aiAssisted"`
+	Signal      string `json:"signal,omitempty" jsonschema:"only MRs with this signal: stuck | unverifiedFixes | awaitingReview | noJira | jiraMismatch | noTests | large | collision | aiAssisted"`
 	Refresh     bool   `json:"refresh,omitempty" jsonschema:"bypass the 60 s cache"`
 }
 
 // allowJira: the token has the jira group; without it Jira keys, statuses
 // and Jira-derived signals are left out of the reply.
 func registerQARadarTools(s *mcpsdk.Server, c *caller, allowJira bool) {
-	regCtx(s, "qa_radar", "CR + QA Hub MR Radar: open merge requests of the Git projects linked in a QA space, one line each (project!iid, title, author, reviewers, pipeline, Jira key + status, signals), plus recently merged MRs whose Jira issue isn't done. mine=true gives your Inbox instead. Signals are per-MR facts (stuck, awaitingReview, noJira, jiraMismatch, noTests, large, collision, possibly AI-assisted), never per person. Read-only.",
+	regCtx(s, "qa_radar", "CR + QA Hub MR Radar: open merge requests of the Git projects linked in a QA space, one line each (project!iid, title, author, reviewers, pipeline, Jira key + status, signals), plus recently merged MRs whose Jira issue isn't done. mine=true gives your Inbox instead. Signals are per-MR facts (stuck, unverifiedFixes = posted findings with new commits and no fix check yet, awaitingReview, noJira, jiraMismatch, noTests, large, collision, possibly AI-assisted), never per person. Read-only.",
 		func(ctx context.Context, in qaRadarIn) (int, string) {
+			if e := qaRadarSignalError(in.Signal); e != "" {
+				return 400, e
+			}
 			q := url.Values{}
 			if ws := strings.TrimSpace(in.WorkspaceID); ws != "" {
 				q.Set("workspaceId", ws)
@@ -74,6 +80,11 @@ type qaRadarMRWire struct {
 		Status  string `json:"status"`
 		Missing bool   `json:"missing"`
 	} `json:"jira"`
+	Readiness *struct {
+		Status string `json:"status"`
+		Ball   string `json:"ball"`
+		AI     string `json:"ai"`
+	} `json:"readiness"`
 	Signals []struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
@@ -147,6 +158,9 @@ func mrLine(m qaRadarMRWire) string {
 		b.WriteString(" · " + m.JiraKey + " (not found)")
 	default:
 		b.WriteString(" · " + m.JiraKey + " " + m.Jira.Status)
+	}
+	if r := m.Readiness; r != nil {
+		fmt.Fprintf(&b, " · turn: %s · ready: %s · AI check: %s", r.Ball, r.Status, r.AI)
 	}
 	if len(m.Signals) > 0 {
 		ss := []string{}
@@ -339,4 +353,15 @@ func compactQAInbox(body string, allowJira bool) string {
 	}
 	b.WriteString("\nLinked projects:" + linkLines(d.Links, allowJira))
 	return b.String()
+}
+
+// qaRadarSignalError: a JSON error for a signal filter the radar doesn't
+// know ("" = fine), so a typo isn't read as "no MR has it".
+func qaRadarSignalError(signal string) string {
+	sig := strings.TrimSpace(signal)
+	if sig == "" || slices.Contains(qalink.AllSignals, sig) {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]string{"error": fmt.Sprintf("unknown signal %q; use one of: %s", sig, strings.Join(qalink.AllSignals, ", "))})
+	return string(b)
 }

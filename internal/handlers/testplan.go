@@ -261,6 +261,9 @@ func serializeTestRun(r models.TestRun) gin.H {
 	if r.JiraKey != "" {
 		out["jiraKey"] = r.JiraKey
 	}
+	if r.HeadSHA != "" {
+		out["headSha"] = r.HeadSHA
+	}
 	return out
 }
 

@@ -29,6 +29,7 @@ type qaLinkInput struct {
 	JiraProjectKey    *string `json:"jiraProjectKey"`
 	KeyPattern        *string `json:"keyPattern"`
 	TestEnvironmentID *string `json:"testEnvironmentId"`
+	RepoRules         *bool   `json:"repoRules"`
 }
 
 func (in qaLinkInput) apply(l *models.QAProjectLink) string {
@@ -42,6 +43,10 @@ func (in qaLinkInput) apply(l *models.QAProjectLink) string {
 	set(&l.JiraConnectionID, in.JiraConnectionID)
 	set(&l.JiraProjectKey, in.JiraProjectKey)
 	set(&l.KeyPattern, in.KeyPattern)
+	if in.RepoRules != nil {
+		v := *in.RepoRules
+		l.RepoRules = &v
+	}
 	set(&l.TestEnvironment, in.TestEnvironmentID)
 	l.JiraProjectKey = strings.ToUpper(l.JiraProjectKey)
 	switch {

@@ -97,6 +97,13 @@ func (h *QAWebhookHandler) handle(l models.QAProjectLink, ev gitlabEvent) {
 			Where("link_id = ? AND iid = ? AND head_sha <> ? AND status IN ?", l.ID, ev.ObjectAttributes.IID, ev.ObjectAttributes.LastCommit.ID, []string{"claimed", "draft"}).
 			Update("status", "stale")
 	}
+	if ev.ObjectKind == "merge_request" {
+		switch ev.ObjectAttributes.Action {
+		case "approved", "merge":
+			kind := map[string]string{"approved": "approved", "merge": "merged"}[ev.ObjectAttributes.Action]
+			recordMREvent(h.db, l.WorkspaceID, l.ID, ev.ObjectAttributes.IID, ev.ObjectAttributes.LastCommit.ID, kind, "", "", gin.H{"by": ev.User.Username})
+		}
+	}
 	invalidateQACaches(l.UserID, l.WorkspaceID)
 	recipients := qaSpaceMembers(h.db, l.UserID, l.WorkspaceID)
 	realtime.Notify(h.db, realtime.Event{Type: EventTypeQARadar, Recipients: recipients})

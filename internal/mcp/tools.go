@@ -146,7 +146,7 @@ type createTestCaseIn struct {
 	Type        string `json:"type,omitempty" jsonschema:"functional (default), integration, performance or security"`
 	Tags        string `json:"tags,omitempty" jsonschema:"comma-separated tags, e.g. web,checkout"`
 	Steps       string `json:"steps,omitempty" jsonschema:"steps as a JSON array string; see the tool description for the step shape"`
-	Status      string `json:"status,omitempty" jsonschema:"draft/active/deprecated"`
+	Status      string `json:"status,omitempty" jsonschema:"draft/active/deprecated (draft is forced when mrRef or jiraKey is set)"`
 	FolderID    string `json:"folderId,omitempty" jsonschema:"test folder id to file the case in (see list_test_folders); omit for the root"`
 	WorkspaceID string `json:"workspaceId,omitempty" jsonschema:"workspace to share the case with (its team sees it); omit for a personal case"`
 	JiraKey     string `json:"jiraKey,omitempty" jsonschema:"the Jira issue this case tests, e.g. MER-936 (CR + QA Hub links it to the issue's MRs)"`
@@ -219,11 +219,11 @@ func registerTestCaseTools(s *mcpsdk.Server, c *caller) {
 		})
 	reg(s, "get_test_case", "Get a single test case by id.",
 		func(in idIn) (int, string) { return c.cloudOrLocal("GET", "/api/test-cases/"+url.PathEscape(in.ID), nil) })
-	reg(s, "create_test_case", "Create a new test case."+testStepShape,
+	reg(s, "create_test_case", "Create a new test case. A case with mrRef or jiraKey is always saved as draft; a person activates it in the CR + QA Hub."+testStepShape,
 		func(in createTestCaseIn) (int, string) {
 			return c.cloudOrLocal("POST", qaWS("/api/test-cases", in.WorkspaceID), in)
 		})
-	reg(s, "update_test_case", "Update an existing test case. Fields you omit stay as they are."+testStepShape,
+	reg(s, "update_test_case", "Update an existing test case. Fields you omit stay as they are. Changing the status or steps of a case with mrRef or jiraKey makes it a draft again; a person activates it in the CR + QA Hub."+testStepShape,
 		func(in updateTestCaseIn) (int, string) {
 			return c.cloudOrLocal("PUT", "/api/test-cases/"+url.PathEscape(in.ID), in)
 		})

@@ -117,12 +117,14 @@ type radarMR struct {
 	// VerifyID: the fix check at this head, if any.
 	VerifyID string `json:"verifyId,omitempty"`
 	// VerifyPending: verdicts of that check nobody applied yet (submitted only).
-	VerifyPending int      `json:"verifyPending,omitempty"`
-	verifyOwners  []string // user ids: who posted / claimed the source review
-	CollidesWith  []string `json:"collidesWith"`
-	paths         []string // nil = not fetched
-	description   string   // key extraction only
-	link          *models.QAProjectLink
+	VerifyPending int `json:"verifyPending,omitempty"`
+	// Readiness: "Hazır mı?" + "Top kimde?" at the head (QA_MR_LOOP_RFC Q1.b).
+	Readiness    *qalink.Readiness `json:"readiness,omitempty"`
+	verifyOwners []string          // user ids: who posted / claimed the source reviews (the MR author is added in the Inbox, D10)
+	CollidesWith []string          `json:"collidesWith"`
+	paths        []string          // nil = not fetched
+	description  string            // key extraction only
+	link         *models.QAProjectLink
 }
 
 type radarReview struct {
@@ -413,6 +415,14 @@ func (h *QARadarHandler) compute(ctx context.Context, userID string, links []mod
 			if m.OpenFindings > 0 {
 				m.Signals = append(m.Signals, qalink.Signal{Kind: qalink.SigUnverifiedFixes, Reason: strconv.Itoa(m.OpenFindings) + " findings"})
 			}
+		}
+	}
+	h.attachReadiness(res.MRs, userID, settings.WorkspaceID)
+	// GitHub has no MR "versions": remember each head the radar sees, so the
+	// round timeline knows when a push came in (QA_MR_LOOP_RFC Q1.b).
+	for _, m := range res.MRs {
+		if m.Provider == "github" && m.HeadSHA != "" && m.link != nil {
+			recordMREvent(h.db, m.link.WorkspaceID, m.LinkID, m.IID, m.HeadSHA, "round_seen", "", "", nil)
 		}
 	}
 	h.snapshot(userID, settings.WorkspaceID, res, now)
@@ -1298,8 +1308,14 @@ func (h *QARadarHandler) attachReviews(mrs []*radarMR) {
 					}
 				}
 				m.verifyOwners = append(m.verifyOwners, v.ClaimedBy)
+				covered := map[string]bool{v.ReviewID: true}
+				for _, x := range vs {
+					if x.ReviewID != "" {
+						covered[x.ReviewID] = true
+					}
+				}
 				for i := range rows {
-					if rows[i].ID == v.ReviewID {
+					if covered[rows[i].ID] {
 						m.verifyOwners = append(m.verifyOwners, rows[i].PostedBy, rows[i].ClaimedBy)
 					}
 				}

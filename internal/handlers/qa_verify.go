@@ -24,11 +24,21 @@ import (
 
 var verifyVerdicts = map[string]bool{"fixed": true, "not_fixed": true, "partly": true, "obsolete": true}
 
-// verifySource: the MR's latest posted review that still has open findings
-// and was made at a commit older than head ("" head = any).
-func (h *QARadarHandler) verifySource(linkID string, iid int64, head string) (*models.MRReview, []models.ReviewFinding) {
+// verifySrc is one posted review at an older commit with findings still open.
+type verifySrc struct {
+	review *models.MRReview
+	open   []models.ReviewFinding
+}
+
+// verifySources: every posted review of the MR made at a commit older than
+// head ("" head = any) that still has open findings, newest first (by
+// creation: saving verdicts must not reorder them). A fix check covers all of
+// them (QA_MR_LOOP_RFC Q1.a); a new one is stored under the first, the
+// primary (unique per review + head; looked up per MR + head).
+func (h *QARadarHandler) verifySources(linkID string, iid int64, head string) []verifySrc {
 	var rows []models.MRReview
-	h.db.Where("link_id = ? AND iid = ? AND status = ?", linkID, iid, "posted").Order("updated_at DESC").Find(&rows)
+	h.db.Where("link_id = ? AND iid = ? AND status = ?", linkID, iid, "posted").Order("created_at DESC").Find(&rows)
+	out := []verifySrc{}
 	for i := range rows {
 		if head != "" && rows[i].HeadSHA == head {
 			continue
@@ -40,15 +50,76 @@ func (h *QARadarHandler) verifySource(linkID string, iid int64, head string) (*m
 			}
 		}
 		if len(open) > 0 {
-			return &rows[i], open
+			out = append(out, verifySrc{review: &rows[i], open: open})
 		}
 	}
-	return nil, nil
+	return out
 }
 
-func (h *QARadarHandler) spaceGuide(userID string, ws *string) string {
-	g, _ := capRunes(strings.TrimSpace(loadQASettings(h.db, userID, ws).ReviewGuide), 8000)
-	return g
+// verifyRef is a finding's id inside a fix check: the bare id for the
+// primary review (as before multi-review checks) and "<reviewId>/<id>" for
+// the others — finding ids are only unique within one review.
+func verifyRef(primaryID, reviewID, findingID string) string {
+	if reviewID == primaryID {
+		return findingID
+	}
+	return reviewID + "/" + findingID
+}
+
+// splitVerifyRef reverses verifyRef.
+func splitVerifyRef(primaryID, ref string) (reviewID, findingID string) {
+	if i := strings.LastIndex(ref, "/"); i > 0 {
+		return ref[:i], ref[i+1:]
+	}
+	return primaryID, ref
+}
+
+// verifyReviews loads the posted reviews of one MR a fix check points at,
+// by id, with their findings (cached per call).
+type verifyReviews struct {
+	h      *QARadarHandler
+	linkID string
+	iid    int64
+	rows   map[string]*models.MRReview
+	fs     map[string][]models.ReviewFinding
+}
+
+func (h *QARadarHandler) newVerifyReviews(linkID string, iid int64) *verifyReviews {
+	return &verifyReviews{h: h, linkID: linkID, iid: iid, rows: map[string]*models.MRReview{}, fs: map[string][]models.ReviewFinding{}}
+}
+
+// finding returns the review and the index of one of its findings (-1 = unknown).
+func (vr *verifyReviews) finding(reviewID, findingID string) (*models.MRReview, int) {
+	r, ok := vr.rows[reviewID]
+	if !ok {
+		var row models.MRReview
+		if err := vr.h.db.Where("id = ? AND link_id = ? AND iid = ?", reviewID, vr.linkID, vr.iid).First(&row).Error; err != nil {
+			vr.rows[reviewID] = nil
+			return nil, -1
+		}
+		r = &row
+		vr.rows[reviewID] = r
+		vr.fs[reviewID] = reviewFindings(r)
+	}
+	if r == nil {
+		return nil, -1
+	}
+	for i, f := range vr.fs[reviewID] {
+		if f.ID == findingID {
+			return r, i
+		}
+	}
+	return r, -1
+}
+
+// save writes back every loaded review's findings.
+func (vr *verifyReviews) save() {
+	for id, r := range vr.rows {
+		if r != nil {
+			setReviewFindings(r, vr.fs[id])
+			vr.h.db.Save(r)
+		}
+	}
 }
 
 // compareFiles: files changed between two commits (the diff since the
@@ -143,11 +214,24 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
-	src, open := h.verifySource(lc.link.ID, iid, snap.HeadSHA)
-	if src == nil {
+	srcs := h.verifySources(lc.link.ID, iid, snap.HeadSHA)
+	if len(srcs) == 0 {
 		c.JSON(http.StatusOK, gin.H{"data": gin.H{"nothingToVerify": true, "mr": gin.H{"iid": iid, "headSha": snap.HeadSHA, "title": snap.Title}}})
 		return
 	}
+	// One fix check per MR + head: an existing one keeps its primary review,
+	// so the bare finding ids the agent gets resolve the same way at submit.
+	var v models.MRVerification
+	found := false
+	if q := h.db.Where("link_id = ? AND iid = ? AND head_sha = ?", lc.link.ID, iid, snap.HeadSHA).Limit(1).Find(&v); q.Error == nil && q.RowsAffected > 0 {
+		found = true
+	}
+	primaryID := srcs[0].review.ID
+	if found {
+		primaryID = v.ReviewID
+	}
+	// The changes since the oldest reviewed commit cover every open finding.
+	fromSHA := srcs[len(srcs)-1].review.HeadSHA
 	redactions := 0
 	red := func(s string) string {
 		o, n := notecards.Redact(s)
@@ -157,7 +241,7 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 	// A rebase / force-push can drop the reviewed commit: then the agent gets
 	// the findings and a note to read the whole MR diff instead.
 	compareNote := ""
-	files, err := lc.compareFiles(ctx, src.HeadSHA, snap.HeadSHA)
+	files, err := lc.compareFiles(ctx, fromSHA, snap.HeadSHA)
 	if err != nil {
 		files = nil
 		compareNote = "The changes since the reviewed commit could not be read (the branch was probably rebased or force-pushed). Read the MR's current diff with qa_mr_context (without claim) and judge each finding against it."
@@ -178,37 +262,42 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 		kept = append(kept, f)
 	}
 	fs := []gin.H{}
-	for _, f := range open {
-		item := gin.H{"id": f.ID, "severity": f.Severity, "file": f.File, "line": f.Line, "title": f.Title, "body": f.Body, "suggestion": f.Suggestion}
-		if v := lc.threadResolved(ctx, iid, f.NoteID); v != nil {
-			item["threadResolved"] = *v
+	for _, s := range srcs {
+		for _, f := range s.open {
+			item := gin.H{"id": verifyRef(primaryID, s.review.ID, f.ID), "severity": f.Severity, "file": f.File, "line": f.Line, "title": f.Title, "body": f.Body, "suggestion": f.Suggestion, "raisedAt": s.review.HeadSHA}
+			if v := lc.threadResolved(ctx, iid, f.NoteID); v != nil {
+				item["threadResolved"] = *v
+			}
+			if f.Verdict != "" {
+				item["previousVerdict"] = f.Verdict
+			}
+			fs = append(fs, item)
 		}
-		if f.Verdict != "" {
-			item["previousVerdict"] = f.Verdict
-		}
-		fs = append(fs, item)
 	}
 	out := gin.H{
 		"link":         gin.H{"id": lc.link.ID, "project": lc.link.GitProject, "provider": providerOf(lc.conn)},
 		"mr":           gin.H{"iid": iid, "title": red(snap.Title), "headSha": snap.HeadSHA, "webUrl": snap.WebURL, "author": snap.Author},
-		"reviewId":     src.ID,
-		"fromSha":      src.HeadSHA,
+		"reviewId":     primaryID,
+		"fromSha":      fromSHA,
 		"findings":     fs,
 		"files":        kept,
 		"omittedFiles": omitted,
-		"teamGuide":    h.spaceGuide(userID, lc.ws),
 		"verdicts":     []string{"fixed", "not_fixed", "partly", "obsolete"},
-		"guidance":     "For each finding decide from the changes since the reviewed commit: fixed (the problem is gone), not_fixed (still there), partly (improved but not done) or obsolete (the code it was about was removed or rewritten so it no longer applies). Give one line of evidence (file:line or what changed). Don't raise new findings here.",
+		"guidance":     "For each finding decide from the changes made after the commit it was raised at (raisedAt; the diff below may start earlier when several reviews are open): fixed (the problem is gone), not_fixed (still there), partly (improved but not done) or obsolete (the code it was about was removed or rewritten so it no longer applies). Give one line of evidence (file:line or what changed). Don't raise new findings here.",
 	}
 	if compareNote != "" {
 		out["compareNote"] = compareNote
 	}
-	if c.Query("claim") == "1" {
-		var v models.MRVerification
-		found := false
-		if q := h.db.Where("review_id = ? AND head_sha = ?", src.ID, snap.HeadSHA).Limit(1).Find(&v); q.Error == nil && q.RowsAffected > 0 {
-			found = true
+	vpaths := append(filePaths(kept), omitted...)
+	for _, s := range srcs {
+		for _, f := range s.open {
+			vpaths = append(vpaths, f.File)
 		}
+	}
+	rules, rn, _ := h.composeRulesFor(ctx, c, userID, lc, snap, vpaths)
+	redactions += rn
+	applyRules(out, rules)
+	if c.Query("claim") == "1" {
 		switch {
 		case found && v.Status != "claimed":
 			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "This commit was already verified"}
@@ -216,19 +305,22 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "Another person's agent is verifying this commit"}
 		default:
 			if !found {
-				v = models.MRVerification{ID: uuid.NewString(), WorkspaceID: lc.ws, LinkID: lc.link.ID, IID: iid, ReviewID: src.ID, FromSHA: src.HeadSHA, HeadSHA: snap.HeadSHA}
+				v = models.MRVerification{ID: uuid.NewString(), WorkspaceID: lc.ws, LinkID: lc.link.ID, IID: iid, ReviewID: primaryID, FromSHA: fromSHA, HeadSHA: snap.HeadSHA}
 			}
 			v.Status, v.ClaimedBy, v.Agent = "claimed", userID, noteAgent(c)
 			if err := h.db.Save(&v).Error; err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to claim"})
 				return
 			}
+			h.saveRules(rules, "", v.ID)
 			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": true}
 			invalidateQACaches(userID, lc.ws)
 		}
+	} else {
+		h.recordContextRules(userID, rules, lc.link.ID, iid, snap.HeadSHA, true)
 	}
 	out["redactions"] = redactions
-	h.audit(userID, src, lc.link.ID, iid, snap.HeadSHA, "verify_context", noteAgent(c), "", fmt.Sprintf("%d findings, %d files", len(fs), len(kept)))
+	h.audit(userID, srcs[0].review, lc.link.ID, iid, snap.HeadSHA, "verify_context", noteAgent(c), "", fmt.Sprintf("%d findings, %d files", len(fs), len(kept)))
 	c.JSON(http.StatusOK, gin.H{"data": out})
 }
 
@@ -243,7 +335,7 @@ func verificationDTO(v *models.MRVerification) gin.H {
 	}
 	return gin.H{"id": v.ID, "linkId": v.LinkID, "iid": v.IID, "reviewId": v.ReviewID, "fromSha": v.FromSHA, "headSha": v.HeadSHA,
 		"status": v.Status, "claimedBy": v.ClaimedBy, "agent": v.Agent, "model": v.Model, "summary": v.Summary,
-		"verdicts": vs, "counts": counts, "createdAt": v.CreatedAt, "updatedAt": v.UpdatedAt}
+		"verdicts": vs, "counts": counts, "rules": rulesOf(v.RulesJSON), "createdAt": v.CreatedAt, "updatedAt": v.UpdatedAt}
 }
 
 type verifySubmitInput struct {
@@ -276,15 +368,11 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	var r models.MRReview
-	if err := h.db.Where("id = ?", v.ReviewID).First(&r).Error; err != nil {
+	vr := h.newVerifyReviews(v.LinkID, v.IID)
+	r, _ := vr.finding(v.ReviewID, "")
+	if r == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "The review is gone"})
 		return
-	}
-	fs := reviewFindings(&r)
-	byID := map[string]int{}
-	for i := range fs {
-		byID[fs[i].ID] = i
 	}
 	out := []models.FindingVerdict{}
 	for i, x := range in.Verdicts {
@@ -292,18 +380,16 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("verdict %d: must be fixed, not_fixed, partly or obsolete", i+1)})
 			return
 		}
-		idx, ok := byID[x.FindingID]
-		if ok && fs[idx].Status != "posted" {
-			ok = false
-		}
-		if !ok {
+		rid, fid := splitVerifyRef(v.ReviewID, x.FindingID)
+		fr, idx := vr.finding(rid, fid)
+		if fr == nil || idx < 0 || fr.HeadSHA == v.HeadSHA || vr.fs[rid][idx].Status != "posted" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("verdict %d: unknown finding %q", i+1, x.FindingID)})
 			return
 		}
 		ev, _ := capRunes(strings.TrimSpace(x.Evidence), 1000)
 		ev, _ = notecards.Redact(ev)
-		out = append(out, models.FindingVerdict{FindingID: x.FindingID, Verdict: x.Verdict, Evidence: ev})
-		fs[idx].Verdict, fs[idx].VerifiedSHA = x.Verdict, v.HeadSHA
+		out = append(out, models.FindingVerdict{FindingID: x.FindingID, ReviewID: rid, Verdict: x.Verdict, Evidence: ev})
+		vr.fs[rid][idx].Verdict, vr.fs[rid][idx].VerifiedSHA = x.Verdict, v.HeadSHA
 	}
 	b, _ := json.Marshal(out)
 	v.VerdictsJSON, v.Status = string(b), "submitted"
@@ -313,11 +399,15 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 	if a := noteAgent(c); a != "" {
 		v.Agent = a
 	}
-	setReviewFindings(&r, fs)
-	h.db.Save(&r)
+	vr.save()
 	h.db.Save(&v)
 	invalidateQACaches(userID, v.WorkspaceID)
-	h.audit(userID, &r, v.LinkID, v.IID, v.HeadSHA, "verify_submit", v.Agent, v.Model, fmt.Sprintf("%d verdicts", len(out)))
+	h.audit(userID, r, v.LinkID, v.IID, v.HeadSHA, "verify_submit", v.Agent, v.Model, fmt.Sprintf("%d verdicts", len(out)))
+	vc := map[string]int{}
+	for _, x := range out {
+		vc[x.Verdict]++
+	}
+	recordMREvent(h.db, v.WorkspaceID, v.LinkID, v.IID, v.HeadSHA, "round_checked", userID, v.Agent, gin.H{"kind": "verify", "verdicts": vc})
 	c.JSON(http.StatusOK, gin.H{"data": verificationDTO(&v)})
 }
 
@@ -367,12 +457,13 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var r models.MRReview
-	if err := h.db.Where("id = ?", v.ReviewID).First(&r).Error; err != nil {
+	vr := h.newVerifyReviews(v.LinkID, v.IID)
+	r, _ := vr.finding(v.ReviewID, "")
+	if r == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "The review is gone"})
 		return
 	}
-	if !canApprove(&r, userID, lc.me) {
+	if !canApprove(r, userID, lc.me) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Only the MR's author, its reviewers or the review's owner can apply a fix check"})
 		return
 	}
@@ -390,11 +481,6 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 	}
 	var vs []models.FindingVerdict
 	_ = json.Unmarshal([]byte(v.VerdictsJSON), &vs)
-	fs := reviewFindings(&r)
-	fIdx := map[string]int{}
-	for i := range fs {
-		fIdx[fs[i].ID] = i
-	}
 	want := map[string]string{}
 	for _, id := range in.Resolve {
 		want[id] = "resolve"
@@ -409,11 +495,25 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 	sent, failed := 0, 0
 	for i := range vs {
 		action := want[vs[i].FindingID]
-		fi, ok := fIdx[vs[i].FindingID]
-		if action == "" || !ok || vs[i].Applied != "" {
+		if action == "" || vs[i].Applied != "" {
 			continue
 		}
-		f := &fs[fi]
+		rid, fid := splitVerifyRef(v.ReviewID, vs[i].FindingID)
+		if vs[i].ReviewID != "" {
+			rid = vs[i].ReviewID
+		}
+		fr, fi := vr.finding(rid, fid)
+		// Only posted findings have a thread to reply on: verdicts on
+		// unposted ones (rounds, Q1.b) never reach GitLab / GitHub.
+		if fr == nil || fi < 0 || vr.fs[rid][fi].Status != "posted" {
+			continue
+		}
+		if !canApprove(fr, userID, lc.me) {
+			vs[i].ApplyError = "Only the MR's author, its reviewers or that review's owner can apply this verdict"
+			failed++
+			continue
+		}
+		f := &vr.fs[rid][fi]
 		var body string
 		if action == "resolve" {
 			if vs[i].Verdict != "fixed" && vs[i].Verdict != "obsolete" {
@@ -444,11 +544,13 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 	if sent > 0 {
 		v.Status = "applied"
 	}
-	setReviewFindings(&r, fs)
-	h.db.Save(&r)
+	vr.save()
 	h.db.Save(&v)
 	invalidateQACaches(userID, v.WorkspaceID)
-	h.audit(userID, &r, v.LinkID, v.IID, v.HeadSHA, "verify_apply", "", "", fmt.Sprintf("%d sent, %d failed", sent, failed))
+	h.audit(userID, r, v.LinkID, v.IID, v.HeadSHA, "verify_apply", "", "", fmt.Sprintf("%d sent, %d failed", sent, failed))
+	if sent > 0 {
+		recordMREvent(h.db, v.WorkspaceID, v.LinkID, v.IID, v.HeadSHA, "verdicts_applied", userID, "", gin.H{"sent": sent})
+	}
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"verification": verificationDTO(&v), "sent": sent, "failed": failed}})
 }
 
