@@ -444,31 +444,28 @@ func (mongoDriver) Introspect(ctx context.Context, sess Session) (Schema, error)
 				})
 				continue
 			}
-			seen := map[string]string{}
+			acc := newFieldAcc()
 			var firstDoc bson.M
 			for cur.Next(ctx) {
-				var doc bson.M
+				var doc bson.D
 				if err := cur.Decode(&doc); err != nil {
 					continue
 				}
 				if firstDoc == nil {
-					firstDoc = doc
-				}
-				for k, v := range doc {
-					if _, ok := seen[k]; !ok {
-						seen[k] = bsonTypeName(v)
+					var m bson.M
+					if cur.Decode(&m) == nil {
+						firstDoc = m
 					}
 				}
+				acc.doc("", doc, 0)
 			}
 			_ = cur.Close(ctx)
-			cols := make([]ColumnMeta, 0, len(seen))
-			for k, t := range seen {
-				cols = append(cols, ColumnMeta{Name: k, Type: t})
-			}
+			cols, fields := acc.result()
 			out.Tables = append(out.Tables, SchemaTable{
 				Schema:  dbName,
 				Name:    name,
 				Columns: cols,
+				Fields:  fields,
 				Sample:  firstDoc,
 			})
 		}
@@ -483,14 +480,24 @@ func bsonTypeName(v any) string {
 	switch v.(type) {
 	case string:
 		return "string"
-	case int, int32, int64:
+	case int, int32:
 		return "int"
+	case int64:
+		return "long"
 	case float32, float64:
 		return "double"
+	case bson.Decimal128:
+		return "decimal"
 	case bool:
 		return "bool"
-	case bson.M, map[string]any:
+	case bson.M, bson.D, map[string]any:
 		return "object"
+	case bson.DateTime:
+		return "date"
+	case bson.Timestamp:
+		return "timestamp"
+	case bson.Regex:
+		return "regex"
 	case bson.A, []any:
 		return "array"
 	case bson.Binary:

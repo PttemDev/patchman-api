@@ -135,6 +135,10 @@ type SchemaTable struct {
 	Columns     []ColumnMeta   `json:"columns"`
 	ForeignKeys []ForeignKey   `json:"foreignKeys,omitempty"` // SQL only
 	Sample      map[string]any `json:"sample,omitempty"`      // mongo only — one document key snapshot
+	// Fields: mongo only — every sampled path, nested ones in dot notation
+	// ("address.city", "items.sku" through arrays), with the types seen
+	// across the sample ("int|string" when documents disagree).
+	Fields []ColumnMeta `json:"fields,omitempty"`
 }
 
 // ForeignKey describes a single FK relationship a column participates

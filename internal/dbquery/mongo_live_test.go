@@ -246,3 +246,55 @@ func TestLiveMongoAggregatePreview(t *testing.T) {
 		t.Fatal("preview must never write")
 	}
 }
+
+// The query bar's filter builder: nested paths come from the sample, and the
+// filters it compiles (strings copied from mongoBarQuery.ts output) find the
+// documents whatever type each one stores.
+func TestLiveMongoBuilderFieldsAndFilters(t *testing.T) {
+	s := liveMongo(t)
+	ctx := context.Background()
+	oid := bson.NewObjectID()
+	_, err := s.client.Database("pmtest").Collection("orders").InsertMany(ctx, []any{
+		bson.D{{Key: "_id", Value: oid}, {Key: "code", Value: int32(123)}, {Key: "ref", Value: "65a1b2c3d4e5f60718293a4b"},
+			{Key: "createdAt", Value: bson.NewDateTimeFromTime(time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))},
+			{Key: "address", Value: bson.D{{Key: "city", Value: "Ankara"}}},
+			{Key: "items", Value: bson.A{bson.D{{Key: "sku", Value: "a1"}, {Key: "qty", Value: int64(2)}}}}},
+		bson.D{{Key: "code", Value: "123"}, {Key: "address", Value: bson.D{{Key: "city", Value: "Izmir"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := NewMongoDriver().Introspect(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]string{}
+	for _, tb := range sc.Tables {
+		if tb.Name == "orders" {
+			for _, f := range tb.Fields {
+				types[f.Name] = f.Type
+			}
+		}
+	}
+	for k, w := range map[string]string{"code": "int|string", "address.city": "string", "items.sku": "string", "items.qty": "long", "createdAt": "date", "_id": "objectId"} {
+		if types[k] != w {
+			t.Errorf("field %s: got %q want %q (all: %v)", k, types[k], w, types)
+		}
+	}
+	for q, want := range map[string]int{
+		`db.orders.find({ code: { $in: [123, '123'] } })`:                                2,
+		`db.orders.find({ ref: '65a1b2c3d4e5f60718293a4b' })`:                            1,
+		`db.orders.find({ _id: { $oid: '` + oid.Hex() + `' } })`:                         1,
+		`db.orders.find({ 'address.city': 'Izmir' })`:                                    1,
+		`db.orders.find({ 'items.qty': { $gte: 2 } })`:                                   1,
+		`db.orders.find({ createdAt: { $gte: { $date: '2026-11-01T00:00:00.000Z' } } })`: 1,
+	} {
+		cur, err := s.Execute(ctx, q, ExecOpts{Limit: 10})
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if _, rows := drain(t, cur); len(rows) != want {
+			t.Errorf("%s: %d rows, want %d", q, len(rows), want)
+		}
+	}
+}
