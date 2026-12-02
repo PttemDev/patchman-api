@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
+	"time"
 
 	"patchman-be/internal/models"
 
@@ -18,20 +20,43 @@ func NewCookieHandler(db *gorm.DB) *CookieHandler {
 }
 
 type setCookieInput struct {
-	ID       string  `json:"id"`
-	Domain   string  `json:"domain" binding:"required"`
-	Name     string  `json:"name" binding:"required"`
-	Value    string  `json:"value"`
-	Path     string  `json:"path"`
-	Secure   bool    `json:"secure"`
-	HttpOnly bool    `json:"httpOnly"`
-	SameSite string  `json:"sameSite"`
-	ExpiresAt *string `json:"expiresAt"` // ISO 8601 string, parsed on frontend
+	ID        string  `json:"id"`
+	Domain    string  `json:"domain" binding:"required"`
+	Name      string  `json:"name" binding:"required"`
+	Value     string  `json:"value"`
+	Path      string  `json:"path"`
+	Secure    bool    `json:"secure"`
+	HttpOnly  bool    `json:"httpOnly"`
+	SameSite  string  `json:"sameSite"`
+	ExpiresAt *string `json:"expiresAt"` // ISO 8601; empty or absent = session cookie
+}
+
+// parseCookieExpiry reads the optional ISO 8601 expiry. ok is false only for
+// a value that is set but unreadable.
+func parseCookieExpiry(raw *string) (t *time.Time, ok bool) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, true
+	}
+	v, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(*raw))
+	if err != nil {
+		return nil, false
+	}
+	v = v.UTC()
+	return &v, true
+}
+
+// pruneExpiredCookies deletes the user's cookies whose expiry has passed, so
+// they are neither listed nor sent again.
+func (h *CookieHandler) pruneExpiredCookies(userID string) {
+	h.db.Where("user_id = ? AND expires_at IS NOT NULL AND expires_at < ?", userID, time.Now().UTC()).
+		Delete(&models.CookieJar{})
 }
 
 func (h *CookieHandler) List(c *gin.Context) {
 	userID := c.GetString("userID")
 	domain := c.Query("domain")
+
+	h.pruneExpiredCookies(userID)
 
 	query := h.db.Where("user_id = ?", userID)
 	if domain != "" {
@@ -60,6 +85,19 @@ func (h *CookieHandler) Set(c *gin.Context) {
 	if path == "" {
 		path = "/"
 	}
+	expiresAt, ok := parseCookieExpiry(input.ExpiresAt)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "expiresAt must be an ISO 8601 date"})
+		return
+	}
+	// An expiry in the past is how a server deletes a cookie (Max-Age=0 or
+	// an old Expires): drop any stored copy instead of saving it.
+	if expiresAt != nil && expiresAt.Before(time.Now().UTC()) {
+		h.db.Where("user_id = ? AND domain = ? AND name = ? AND path = ?",
+			userID, input.Domain, input.Name, path).Delete(&models.CookieJar{})
+		c.JSON(http.StatusOK, gin.H{"data": gin.H{"deleted": true}})
+		return
+	}
 
 	// Check if a cookie with same domain+name+path already exists for this user
 	var existing models.CookieJar
@@ -69,10 +107,11 @@ func (h *CookieHandler) Set(c *gin.Context) {
 	if err == nil {
 		// Update existing cookie
 		updates := map[string]interface{}{
-			"value":     input.Value,
-			"secure":    input.Secure,
-			"http_only": input.HttpOnly,
-			"same_site": input.SameSite,
+			"value":      input.Value,
+			"secure":     input.Secure,
+			"http_only":  input.HttpOnly,
+			"same_site":  input.SameSite,
+			"expires_at": expiresAt,
 		}
 
 		if err := h.db.Model(&existing).Updates(updates).Error; err != nil {
@@ -93,15 +132,16 @@ func (h *CookieHandler) Set(c *gin.Context) {
 	}
 
 	cookie := models.CookieJar{
-		ID:       newID,
-		UserID:   userID,
-		Domain:   input.Domain,
-		Name:     input.Name,
-		Value:    input.Value,
-		Path:     path,
-		Secure:   input.Secure,
-		HttpOnly: input.HttpOnly,
-		SameSite: input.SameSite,
+		ID:        newID,
+		UserID:    userID,
+		Domain:    input.Domain,
+		Name:      input.Name,
+		Value:     input.Value,
+		Path:      path,
+		Secure:    input.Secure,
+		HttpOnly:  input.HttpOnly,
+		SameSite:  input.SameSite,
+		ExpiresAt: expiresAt,
 	}
 
 	if err := h.db.Create(&cookie).Error; err != nil {

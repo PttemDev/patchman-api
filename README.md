@@ -160,6 +160,8 @@ Re-checked for 1.81.0 (December 2026): `go build ./...`, `go vet ./...` and `go 
 
 Re-checked for 1.81.1 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.81.0 (Mongo schema sampling of nested fields and their types) were scanned for secrets, internal hostnames and personal names.
 
+Re-checked for 1.81.2 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.81.1 (cookies now keep their expiry; expired and deleted cookies are removed) were scanned for secrets, internal hostnames and personal names.
+
 Re-checked for 1.79.0 (November 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.78.5 (OpenSearch Dashboards tenants for data views and Discover) were scanned for secrets, internal hostnames and personal names. `govulncheck` was not re-run for this version.
 
 Build with Go 1.26.11 or newer. Older patch releases of the standard library contain known vulnerabilities.
