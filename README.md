@@ -162,6 +162,8 @@ Re-checked for 1.81.1 (December 2026): `go build ./...`, `go vet ./...` and `go 
 
 Re-checked for 1.81.2 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.81.1 (cookies now keep their expiry; expired and deleted cookies are removed) were scanned for secrets, internal hostnames and personal names.
 
+Re-checked for 1.82.0 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.81.2 (`run_saved_request`, `POST /api/requests/:id/run`, checked request bodies, form file fields; 162 MCP tools) were scanned for secrets, internal hostnames and personal names. A run checks access to the collection and the environment, uses secret values only where the collection or environment shares them with AI agents, and masks them in the reply. Form fields with a local file path are read only by the desktop app's embedded backend (`APP_MODE=embedded`); a server refuses them. Hidden files and folders, `~/Library` / `AppData` and key or certificate files are never read, up to 25 MB.
+
 Re-checked for 1.79.0 (November 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.78.5 (OpenSearch Dashboards tenants for data views and Discover) were scanned for secrets, internal hostnames and personal names. `govulncheck` was not re-run for this version.
 
 Build with Go 1.26.11 or newer. Older patch releases of the standard library contain known vulnerabilities.

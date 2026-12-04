@@ -139,14 +139,61 @@ func maskRequestSecrets(req models.SavedRequest) models.SavedRequest {
 	return req
 }
 
+// requestSecretValues lists the request fields holding secret values and the
+// values themselves — what maskRequestSecrets would hide.
+func requestSecretValues(req models.SavedRequest) (fields []string, values []string) {
+	for _, f := range []struct {
+		name string
+		mask func(string, *masker) string
+		v    string
+	}{
+		{"url", textWith, req.URL},
+		{"headers", textWith, req.Headers},
+		{"params", textWith, req.Params},
+		{"body", textWith, req.Body},
+		{"auth", func(s string, m *masker) string { return maskAuthWith(s, m) }, req.Auth},
+	} {
+		m := &masker{}
+		f.mask(f.v, m)
+		hidden := m.hidden[:0]
+		for _, h := range m.hidden {
+			if !onlyVarRef(h) {
+				hidden = append(hidden, h)
+			}
+		}
+		if len(hidden) > 0 {
+			fields = append(fields, f.name)
+			values = append(values, hidden...)
+		}
+	}
+	return fields, values
+}
+
+func textWith(s string, m *masker) string { return m.text(s) }
+
+var anyVarRefRE = regexp.MustCompile(`\{\{[^{}]+\}\}`)
+var authSchemeRE = regexp.MustCompile(`(?i)^(bearer|basic|token|apikey|api-key)?$`)
+
+// onlyVarRef: a value like "Bearer {{token}}" holds no secret itself — the
+// secret lives in the variable, which has its own sharing rule.
+func onlyVarRef(v string) bool {
+	if !anyVarRefRE.MatchString(v) {
+		return false
+	}
+	rest := strings.TrimSpace(anyVarRefRE.ReplaceAllString(v, ""))
+	return authSchemeRE.MatchString(rest)
+}
+
 // maskAuth hides every string in the auth object except its type and the
 // names that aren't secret (username, key / header name, where to add it).
-func maskAuth(s string) string {
+func maskAuth(s string) string { return maskAuthWith(s, &masker{}) }
+
+// maskAuthWith is maskAuth recording what it hid in m.
+func maskAuthWith(s string, m *masker) string {
 	var v map[string]any
 	if strings.TrimSpace(s) == "" || json.Unmarshal([]byte(s), &v) != nil {
-		return (&masker{}).text(s)
+		return m.text(s)
 	}
-	m := &masker{}
 	var walk func(map[string]any)
 	walk = func(o map[string]any) {
 		for _, k := range sortedKeys(o) {

@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,6 +37,10 @@ type FormField struct {
 	Enabled  bool   `json:"enabled"`
 	FileName string `json:"fileName,omitempty"`
 	FileType string `json:"fileType,omitempty"`
+	// FilePath points a file field at a file on this computer instead of an
+	// inline base64 value. Read only on the desktop app's embedded backend
+	// (see LocalFileReader); everywhere else a send carrying it fails.
+	FilePath string `json:"filePath,omitempty"`
 }
 
 type RequestBody struct {
@@ -179,7 +184,10 @@ func ExecuteRequestCtx(ctx context.Context, req *ProxyRequest) (*ProxyResponse, 
 		// imported `-F` text-only form would go out url-encoded and a server
 		// expecting multipart answers 415.
 		if hasFile || req.Body.FormEncoding == "multipart" {
-			buf, contentType := buildMultipartForm(req.Body.FormFields)
+			buf, contentType, err := buildMultipartForm(req.Body.FormFields)
+			if err != nil {
+				return nil, err
+			}
 			bodyReader = buf
 			contentTypeOverride = contentType
 		} else {
@@ -391,22 +399,36 @@ func escapeQuotes(s string) string {
 
 // buildMultipartForm renders enabled form fields as a multipart/form-data
 // body and returns the buffer plus the Content-Type (with the generated
-// boundary). File fields carry a base64 value + optional filename/MIME;
-// everyone else is a plain text part. The returned Content-Type MUST be set
-// on the request so the boundary matches the body.
-func buildMultipartForm(fields []FormField) (*bytes.Buffer, string) {
+// boundary). File fields carry a base64 value + optional filename/MIME, or a
+// filePath read through LocalFileReader; everyone else is a plain text part.
+// The returned Content-Type MUST be set on the request so the boundary
+// matches the body.
+func buildMultipartForm(fields []FormField) (*bytes.Buffer, string, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 	for _, f := range fields {
 		if !f.Enabled || f.Key == "" {
 			continue
 		}
-		if f.Type == "file" && f.Value != "" {
-			fileData, err := base64.StdEncoding.DecodeString(f.Value)
-			if err != nil {
-				continue
-			}
+		if f.Type == "file" && (f.Value != "" || f.FilePath != "") {
+			var fileData []byte
 			fileName := f.FileName
+			if f.Value != "" {
+				d, err := base64.StdEncoding.DecodeString(f.Value)
+				if err != nil {
+					continue
+				}
+				fileData = d
+			} else {
+				d, err := readLocalFile(f.FilePath)
+				if err != nil {
+					return nil, "", fmt.Errorf("form field %q: %w", f.Key, err)
+				}
+				fileData = d
+				if fileName == "" {
+					fileName = filepath.Base(f.FilePath)
+				}
+			}
 			if fileName == "" {
 				fileName = "file"
 			}
@@ -427,5 +449,5 @@ func buildMultipartForm(fields []FormField) (*bytes.Buffer, string) {
 		}
 	}
 	writer.Close()
-	return &buf, writer.FormDataContentType()
+	return &buf, writer.FormDataContentType(), nil
 }

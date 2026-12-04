@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,7 +77,7 @@ type createRequestIn struct {
 	URL              string `json:"url,omitempty" jsonschema:"request URL"`
 	Headers          string `json:"headers,omitempty" jsonschema:"headers as a JSON string"`
 	Params           string `json:"params,omitempty" jsonschema:"query params as a JSON string"`
-	Body             string `json:"body,omitempty" jsonschema:"body as a JSON string {type, content}"`
+	Body             any    `json:"body,omitempty" jsonschema:"the request body; see the tool description for its format"`
 	Auth             string `json:"auth,omitempty" jsonschema:"auth as a JSON string {type, ...}"`
 	PreRequestScript string `json:"preRequestScript,omitempty"`
 	TestScript       string `json:"testScript,omitempty"`
@@ -89,20 +90,40 @@ type updateRequestIn struct {
 	URL              string `json:"url,omitempty"`
 	Headers          string `json:"headers,omitempty"`
 	Params           string `json:"params,omitempty"`
-	Body             string `json:"body,omitempty"`
+	Body             any    `json:"body,omitempty" jsonschema:"the request body; see the tool description for its format"`
 	Auth             string `json:"auth,omitempty"`
 	PreRequestScript string `json:"preRequestScript,omitempty"`
 	TestScript       string `json:"testScript,omitempty"`
 }
 
 func registerRequestTools(s *mcpsdk.Server, c *caller) {
-	reg(s, "get_request", "Get a single saved request by id.",
-		func(in idIn) (int, string) { return c.call("GET", "/api/requests/"+url.PathEscape(in.ID), nil) })
-	reg(s, "create_request", "Create a new saved HTTP request inside a collection.",
-		func(in createRequestIn) (int, string) { return c.call("POST", "/api/requests", in) })
-	reg(s, "update_request", "Update fields of an existing saved request.",
+	reg(s, "get_request", "Get a single saved request by id. bodyView shows the body as the app's editor reads it (form fields as a list, file contents summarized) and lists keys the app ignores.",
+		func(in idIn) (int, string) {
+			return withBodyView(c.call("GET", "/api/requests/"+url.PathEscape(in.ID), nil))
+		})
+	reg(s, "create_request", "Create a new saved HTTP request inside a collection. "+bodyDoc,
+		func(in createRequestIn) (int, string) {
+			body, err := normalizeRequestBody(in.Body)
+			if err != nil {
+				return http.StatusBadRequest, errJSON(err.Error())
+			}
+			in.Body = body
+			return withBodyView(c.call("POST", "/api/requests", in))
+		})
+	reg(s, "update_request", "Update fields of an existing saved request; fields left out stay as they are. "+bodyDoc,
 		func(in updateRequestIn) (int, string) {
-			return c.call("PUT", "/api/requests/"+url.PathEscape(in.ID), in)
+			if in.Body != nil {
+				body, err := normalizeRequestBody(in.Body)
+				if err != nil {
+					return http.StatusBadRequest, errJSON(err.Error())
+				}
+				if body == "" {
+					in.Body = nil
+				} else {
+					in.Body = body
+				}
+			}
+			return withBodyView(c.call("PUT", "/api/requests/"+url.PathEscape(in.ID), in))
 		})
 	reg(s, "delete_request", "Delete a saved request by id.",
 		func(in idIn) (int, string) { return c.call("DELETE", "/api/requests/"+url.PathEscape(in.ID), nil) })
@@ -218,7 +239,9 @@ func registerTestCaseTools(s *mcpsdk.Server, c *caller) {
 			return c.cloudOrLocal("GET", qaWS("/api/test-cases", in.WorkspaceID), nil)
 		})
 	reg(s, "get_test_case", "Get a single test case by id.",
-		func(in idIn) (int, string) { return c.cloudOrLocal("GET", "/api/test-cases/"+url.PathEscape(in.ID), nil) })
+		func(in idIn) (int, string) {
+			return c.cloudOrLocal("GET", "/api/test-cases/"+url.PathEscape(in.ID), nil)
+		})
 	reg(s, "create_test_case", "Create a new test case. A case with mrRef or jiraKey is always saved as draft; a person activates it in the CR + QA Hub."+testStepShape,
 		func(in createTestCaseIn) (int, string) {
 			return c.cloudOrLocal("POST", qaWS("/api/test-cases", in.WorkspaceID), in)

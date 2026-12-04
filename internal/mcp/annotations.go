@@ -64,7 +64,7 @@ var toolKinds = map[string]toolKind{
 	"list_graylog_connections": readLocal, "list_observability_connections": readLocal,
 	"list_jira_connections": readLocal,
 	// Execution against connections
-	"send_http_request": writeRemote, "dns_lookup": readRemote,
+	"send_http_request": writeRemote, "run_saved_request": writeRemote, "dns_lookup": readRemote,
 	"run_db_query": writeRemote, // read-only unless allowWrite on a read-write connection
 	"es_cluster":   readRemote, "es_indices": readRemote, "es_mapping": readRemote,
 	"es_data_views": readRemote, "es_data_view_search": readRemote,

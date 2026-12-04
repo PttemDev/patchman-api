@@ -16,7 +16,10 @@ func TestBuildMultipartFormTextOnly(t *testing.T) {
 		{Key: "rate", Value: "5", Type: "text", Enabled: true},
 		{Key: "skipMe", Value: "x", Type: "text", Enabled: false},
 	}
-	buf, contentType := buildMultipartForm(fields)
+	buf, contentType, err := buildMultipartForm(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {

@@ -136,6 +136,8 @@ func main() {
 	var localToken string
 	var bridgePath string
 	if cfg.IsEmbedded() {
+		// Form file fields may point at a file on this computer (desktop only).
+		services.LocalFilesEnabled = true
 		if err := ensureLocalUser(db); err != nil {
 			log.Fatalf("Failed to bootstrap local user: %v", err)
 		}
@@ -465,6 +467,7 @@ func main() {
 	requestHandler := handlers.NewRequestHandler(db)
 	api.POST("/requests", requestHandler.Create)
 	api.GET("/requests/:id", requestHandler.Get)
+	api.POST("/requests/:id/run", requestHandler.Run)
 	api.PUT("/requests/:id", requestHandler.Update)
 	api.DELETE("/requests/:id", requestHandler.Delete)
 

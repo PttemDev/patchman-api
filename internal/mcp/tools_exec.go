@@ -2,9 +2,12 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -66,8 +69,75 @@ func registerConnectionDiscoveryTools(s *mcpsdk.Server, c *caller) {
 // ---- HTTP proxy send --------------------------------------------------------
 
 type httpBodyIn struct {
-	Type    string `json:"type,omitempty" jsonschema:"body kind: json/form/xml/raw/binary/graphql/soap/none"`
-	Content string `json:"content,omitempty" jsonschema:"raw body content as a string"`
+	Type         string            `json:"type,omitempty" jsonschema:"body kind: json/form/xml/raw/graphql/soap/none"`
+	Content      string            `json:"content,omitempty" jsonschema:"body text; for a form body you may instead give formFields (or put their list here as a JSON string)"`
+	FormFields   []httpFormFieldIn `json:"formFields,omitempty" jsonschema:"form fields for type form"`
+	FormEncoding string            `json:"formEncoding,omitempty" jsonschema:"form only: multipart or urlencoded (default urlencoded; a file field forces multipart)"`
+}
+type httpFormFieldIn struct {
+	Key      string `json:"key" jsonschema:"field name"`
+	Value    string `json:"value,omitempty" jsonschema:"text value, or for a file field the base64 of its bytes"`
+	Type     string `json:"type,omitempty" jsonschema:"text (default) or file"`
+	Enabled  *bool  `json:"enabled,omitempty" jsonschema:"default true"`
+	FileName string `json:"fileName,omitempty" jsonschema:"file field: the file name sent"`
+	FileType string `json:"fileType,omitempty" jsonschema:"file field: MIME type (default application/octet-stream)"`
+	FilePath string `json:"filePath,omitempty" jsonschema:"file field: absolute path of a file on this computer instead of value (PatchMan desktop app only; no hidden folders or key files; max 25 MB)"`
+}
+
+// proxyBody turns the tool's body into the proxy's: form fields as a
+// structured list (the proxy only builds a form from that), defaults filled.
+func (b *httpBodyIn) proxyBody() (map[string]any, error) {
+	out := map[string]any{"type": b.Type, "content": b.Content}
+	if b.Type != "form" {
+		if len(b.FormFields) > 0 || b.FormEncoding != "" {
+			return nil, fmt.Errorf("formFields and formEncoding only apply to a form body")
+		}
+		return out, nil
+	}
+	fields := b.FormFields
+	if len(fields) == 0 && strings.HasPrefix(strings.TrimSpace(b.Content), "[") {
+		if err := json.Unmarshal([]byte(b.Content), &fields); err != nil {
+			return nil, fmt.Errorf("form content must be a list of fields: %v", err)
+		}
+	}
+	if len(fields) == 0 {
+		return out, nil // url-encoded text in content
+	}
+	hasFile := false
+	list := make([]map[string]any, 0, len(fields))
+	for _, f := range fields {
+		on := f.Enabled == nil || *f.Enabled
+		t := f.Type
+		if t == "" {
+			t = "text"
+		}
+		if t != "text" && t != "file" {
+			return nil, fmt.Errorf("form field %q: type must be text or file", f.Key)
+		}
+		if t == "file" && on {
+			hasFile = true
+		}
+		list = append(list, map[string]any{"key": f.Key, "value": f.Value, "type": t, "enabled": on,
+			"fileName": f.FileName, "fileType": f.FileType, "filePath": f.FilePath})
+	}
+	enc := b.FormEncoding
+	if hasFile {
+		if enc == "urlencoded" {
+			return nil, fmt.Errorf("a form with a file field is always sent as multipart")
+		}
+		enc = "multipart"
+	}
+	out["content"] = ""
+	out["formFields"] = list
+	out["formEncoding"] = enc
+	return out, nil
+}
+
+type runSavedRequestIn struct {
+	ID            string            `json:"id" jsonschema:"saved request id (see list_collection_requests)"`
+	EnvironmentID string            `json:"environmentId,omitempty" jsonschema:"environment whose {{variables}} to use (see list_environments)"`
+	Variables     map[string]string `json:"variables,omitempty" jsonschema:"extra or overriding variable values; can't stand in for a secret variable the environment doesn't share"`
+	Timeout       int               `json:"timeout,omitempty" jsonschema:"timeout in seconds (default 30)"`
 }
 type httpAuthIn struct {
 	Type     string `json:"type,omitempty" jsonschema:"none/bearer/basic/apikey"`
@@ -92,9 +162,28 @@ type sendHTTPRequestIn struct {
 
 func registerHTTPExecTools(s *mcpsdk.Server, c *caller) {
 	regCtx(s, "send_http_request",
-		"Send an ad-hoc HTTP request through Patchman's proxy and return the response. Read-or-write depends entirely on the URL/method you supply. Values are used verbatim: environment variables, {{placeholders}} and stored secrets are NOT resolved server-side, so pass concrete headers/auth. There is no run-saved-request endpoint; build the request inline.",
+		"Send an ad-hoc HTTP request through Patchman's proxy and return the response. Read-or-write depends entirely on the URL/method you supply. Values are used verbatim: environment variables, {{placeholders}} and stored secrets are NOT resolved, so pass concrete headers/auth — or use run_saved_request to run a saved request with an environment. "+
+			"Form bodies: type form with formFields [{key, value, type: text|file, fileName, fileType, filePath}]; a file field sends base64 value or an absolute filePath (desktop app only) as multipart.",
 		func(ctx context.Context, in sendHTTPRequestIn) (int, string) {
-			return c.callCtx(ctx, "POST", "/api/proxy/send", in)
+			payload := map[string]any{
+				"method": in.Method, "url": in.URL, "headers": in.Headers, "params": in.Params,
+				"auth": in.Auth, "timeout": in.Timeout, "followRedirects": in.FollowRedirects, "verifySsl": in.VerifySSL,
+			}
+			if in.Body != nil {
+				b, err := in.Body.proxyBody()
+				if err != nil {
+					return http.StatusBadRequest, errJSON(err.Error())
+				}
+				payload["body"] = b
+			}
+			return c.callCtx(ctx, "POST", "/api/proxy/send", payload)
+		})
+	regCtx(s, "run_saved_request",
+		"Run a saved request the way the app's Send button does: {{variables}} from environmentId (plus variables), {path} params, auth (none, bearer, basic, API key, OAuth2 token) and the saved body. "+
+			"Secret values are used only where you could read them: the collection's or environment's \"Show secret values to AI agents\" setting; otherwise it is refused and says what to turn on. Secret values are replaced by *** in the reply. "+
+			"Not run: pre-request and test scripts, the cookie jar; digest, AWS, Hawk and NTLM auth are refused (run those from the app). Unresolved {{variables}} are refused, not sent.",
+		func(ctx context.Context, in runSavedRequestIn) (int, string) {
+			return c.callCtx(ctx, "POST", "/api/requests/"+url.PathEscape(in.ID)+"/run", in)
 		})
 }
 
