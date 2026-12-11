@@ -41,8 +41,11 @@ type MRReview struct {
 	SummaryNoteID     string     `gorm:"type:varchar(100)" json:"summaryNoteId,omitempty"`
 	PostedAt          *time.Time `json:"postedAt,omitempty"`
 	PostedBy          string     `gorm:"type:varchar(36)" json:"postedBy,omitempty"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
+	// Clean: a person finished this review with nothing to fix (no approved
+	// findings); Status is "posted" so every "review done" check counts it.
+	Clean     bool      `json:"clean,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 func (r MRReview) QAOwner() (string, *string) { return r.ClaimedBy, r.WorkspaceID }
@@ -66,8 +69,10 @@ type ReviewFinding struct {
 	// fixed | not_fixed | partly | obsolete — at commit VerifiedSHA.
 	Verdict     string `json:"verdict,omitempty"`
 	VerifiedSHA string `json:"verifiedSha,omitempty"`
-	// Resolved: the GitLab thread was resolved from PatchMan after a verified fix.
-	Resolved bool `json:"resolved,omitempty"`
+	// Resolved: the GitLab thread was resolved from PatchMan (after a verified
+	// fix, or by a person's own decision). ResolvedBy: that person's user id.
+	Resolved   bool   `json:"resolved,omitempty"`
+	ResolvedBy string `json:"resolvedBy,omitempty"`
 	// CarriedFrom: an unposted finding of an earlier round judged not fixed,
 	// copied into this round ("<reviewId>/<id>") so it can be decided and
 	// posted at the current commit. CarriedTo: the copy, on the original.
@@ -117,9 +122,14 @@ type MRVerification struct {
 	// VerdictsJSON: []FindingVerdict.
 	VerdictsJSON string `gorm:"type:text" json:"-"`
 	// RulesJSON: qaskill.Record given at claim time.
-	RulesJSON string    `gorm:"type:text" json:"-"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	RulesJSON string `gorm:"type:text" json:"-"`
+	// RecheckBy / RecheckAt: a person asked to run this check again at the
+	// same commit (their agent's claim; the earlier verdicts stay until it
+	// submits). Empty when no re-check is running.
+	RecheckBy string     `gorm:"type:varchar(36)" json:"recheckBy,omitempty"`
+	RecheckAt *time.Time `json:"recheckAt,omitempty"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 func (v MRVerification) QAOwner() (string, *string) { return v.ClaimedBy, v.WorkspaceID }
@@ -137,6 +147,11 @@ type FindingVerdict struct {
 	// Applied: resolved | replied | "" (what a person sent to GitLab).
 	Applied    string `json:"applied,omitempty"`
 	ApplyError string `json:"applyError,omitempty"`
+	// PersonAction: resolve | reply when a person chose the action on this
+	// row themselves (not the verdict's bulk button), whatever the verdict.
+	PersonAction string `json:"personAction,omitempty"`
+	// Previous: the verdict this row had before a re-check changed it.
+	Previous string `json:"previous,omitempty"`
 }
 
 // QAMREvent is one thing that happened on an MR, for its round timeline

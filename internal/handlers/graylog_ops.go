@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"patchman-be/internal/graylogquery"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -78,6 +79,7 @@ func (h *GraylogOpsHandler) audit(c *gin.Context, conn *models.GraylogConnection
 		ID: uuid.New().String(), UserID: c.GetString("userID"), DelegatedOwner: delegated,
 		ConnectionID: conn.ID, Action: action, Target: target, ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "graylog", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }
 

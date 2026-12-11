@@ -25,7 +25,7 @@ import (
 
 type inboxItem struct {
 	Ref              string     `json:"ref"`
-	Kind             string     `json:"kind"` // review | stuck | test | verify
+	Kind             string     `json:"kind"` // review | stuck | test | verify | replied
 	Reason           string     `json:"reason,omitempty"`
 	MR               *radarMR   `json:"mr,omitempty"`
 	Issue            *radarJira `json:"issue,omitempty"`
@@ -110,10 +110,18 @@ func inboxFromRadar(res *radarResult, userID string) []inboxItem {
 			}
 			items = append(items, inboxItem{Ref: m.Ref + "#verify", Kind: "verify", Reason: reason, MR: m, Since: m.UpdatedAt})
 		}
+		// The MR author answered on open findings: back to whoever posted
+		// or ran those reviews (2026-12-08).
+		if m.Replied > 0 && containsFold(m.replyOwners, userID) {
+			items = append(items, inboxItem{Ref: m.Ref + "#replied", Kind: "replied", Reason: strconv.Itoa(m.Replied), MR: m, Since: m.UpdatedAt})
+		}
 		if me == "" {
 			continue
 		}
-		if !m.Draft && hasUser(m.Reviewers, me) && !containsFold(m.ApprovedBy, me) {
+		// A review this user posted or finished (nothing to fix) at the
+		// current head counts as done; a new commit brings the item back.
+		reviewedHere := m.Review != nil && m.Review.Status == "posted" && m.Review.PostedBy == userID
+		if !m.Draft && hasUser(m.Reviewers, me) && !containsFold(m.ApprovedBy, me) && !reviewedHere {
 			items = append(items, inboxItem{Ref: m.Ref, Kind: "review", MR: m, Since: m.UpdatedAt})
 		}
 		if strings.EqualFold(m.Author.Username, me) {

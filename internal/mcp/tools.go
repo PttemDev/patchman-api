@@ -137,10 +137,19 @@ type createEnvironmentIn struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 type updateEnvironmentIn struct {
-	ID          string `json:"id" jsonschema:"environment id to update"`
-	Name        string `json:"name,omitempty"`
-	Variables   string `json:"variables,omitempty" jsonschema:"variables as a JSON string"`
-	WorkspaceID string `json:"workspaceId,omitempty"`
+	ID          string        `json:"id" jsonschema:"environment id to update"`
+	Name        string        `json:"name,omitempty"`
+	Set         []envVarSetIn `json:"set,omitempty" jsonschema:"add or change variables by key; every other variable stays as it is"`
+	Remove      []string      `json:"remove,omitempty" jsonschema:"keys of variables to delete"`
+	Variables   string        `json:"variables,omitempty" jsonschema:"replaces the WHOLE list, as a JSON string [{key,value,enabled,secret}]: a variable left out is deleted. Prefer set/remove"`
+	WorkspaceID string        `json:"workspaceId,omitempty"`
+}
+
+type envVarSetIn struct {
+	Key     string  `json:"key"`
+	Value   *string `json:"value,omitempty" jsonschema:"omit to keep the stored value"`
+	Enabled *bool   `json:"enabled,omitempty"`
+	Secret  *bool   `json:"secret,omitempty"`
 }
 
 func registerEnvironmentTools(s *mcpsdk.Server, c *caller) {
@@ -148,7 +157,8 @@ func registerEnvironmentTools(s *mcpsdk.Server, c *caller) {
 		func(_ struct{}) (int, string) { return c.call("GET", "/api/environments", nil) })
 	reg(s, "create_environment", "Create a new environment.",
 		func(in createEnvironmentIn) (int, string) { return c.call("POST", "/api/environments", in) })
-	reg(s, "update_environment", "Update an environment's name/variables.",
+	reg(s, "update_environment", "Update an environment's name or variables. Change variables with set/remove (by key; the rest stay). "+
+		"Secrets read as *** and stay secret: sending *** back keeps the stored value.",
 		func(in updateEnvironmentIn) (int, string) {
 			return c.call("PUT", "/api/environments/"+url.PathEscape(in.ID), in)
 		})

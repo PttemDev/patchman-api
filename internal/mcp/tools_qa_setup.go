@@ -30,7 +30,7 @@ func regSetup[In any](s *mcpsdk.Server, c *caller, name, desc string, build func
 		})
 }
 
-const setupNote = " The user decides: unless they turned this off in Settings → MCP, they are asked first (or the change waits for them in CR + QA Hub → Settings)."
+const setupNote = " The user is asked first unless they turned that off in Settings → MCP; otherwise the change waits in CR + QA Hub → Settings."
 
 type setupChange struct {
 	Summary     string

@@ -41,6 +41,9 @@ type ReadinessIn struct {
 	HasConflicts      bool
 	NeedsRebase       bool
 	UnresolvedThreads *bool
+	// ThreadsAnswered: the MR author wrote the newest note on every
+	// unresolved thread (known only for MRs with open posted findings).
+	ThreadsAnswered bool
 	// Approvals: nil = unknown (the approvals call failed / not available).
 	NonAuthorApprovals *int
 
@@ -53,6 +56,9 @@ type ReadinessIn struct {
 	PendingAtHead    int // at head, no decision yet (pending)
 	ApprovedUnposted int // at head, approved but not posted
 	UnjudgedOld      int // open findings of earlier rounds with no verdict at head
+	// AuthorAnswered: of NotFixed + PostedAtHead, the findings whose thread
+	// the author answered last — the reviewer's move, not the author's.
+	AuthorAnswered int
 
 	// Tests linked to the MR / its Jira issue (active cases only).
 	TestsExecutable int // active cases with runnable steps
@@ -177,13 +183,16 @@ func ComputeReadiness(in ReadinessIn) Readiness {
 
 	failedPipeline := p == "failed" || p == "canceled" || p == "cancelled" || p == "failure" || p == "error" || p == "timed_out"
 	unresolved := in.UnresolvedThreads != nil && *in.UnresolvedThreads
+	// Threads and findings the author already answered wait on the reviewer.
+	authorFindings := in.NotFixed+in.PostedAtHead > in.AuthorAnswered
+	answered := in.AuthorAnswered > 0 || (unresolved && in.ThreadsAnswered)
 	ball := BallReady
 	switch {
 	case in.Draft:
 		ball = BallDraft
-	case failedPipeline || in.HasConflicts || in.NeedsRebase || unresolved || in.NotFixed > 0 || in.PostedAtHead > 0 || in.TestsFailedHead > 0:
+	case failedPipeline || in.HasConflicts || in.NeedsRebase || (unresolved && !in.ThreadsAnswered) || authorFindings || in.TestsFailedHead > 0:
 		ball = BallAuthor
-	case in.PendingAtHead > 0 || in.ApprovedUnposted > 0 || in.UnjudgedOld > 0 || in.NonAuthorApprovals == nil || *in.NonAuthorApprovals == 0:
+	case answered || in.PendingAtHead > 0 || in.ApprovedUnposted > 0 || in.UnjudgedOld > 0 || in.NonAuthorApprovals == nil || *in.NonAuthorApprovals == 0:
 		ball = BallReviewer
 	case in.TestsExecutable > 0 && in.TestsRanAtHead < in.TestsExecutable:
 		ball = BallTests

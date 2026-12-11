@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 	"patchman-be/internal/s3client"
 
@@ -283,5 +284,6 @@ func (h *S3ObjectHandler) audit(c *gin.Context, connID, action, bucket, key stri
 		Action: action, Bucket: bucket, ObjectKey: key, ErrorText: errText,
 		ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "s3", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }

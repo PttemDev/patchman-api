@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/creack/pty"
@@ -138,12 +139,32 @@ func writeFileAtomic(path string, data []byte) error {
 	return err
 }
 
+// localeEnv gives the shell a UTF-8 locale when nothing chose one. An app
+// started from the Dock has no LANG, so the shell ran in the C locale, where
+// bash 3.2's readline reads every non-ASCII byte as a Meta key: the em dash
+// in an agent prompt sent by the CR + QA Hub became M-b and moved words
+// around, and Turkish letters typed by hand broke the same way. Terminal.app
+// sets LANG itself; this does the same.
+func localeEnv(env []string, goos string) []string {
+	for _, kv := range env {
+		for _, k := range []string{"LANG=", "LC_ALL=", "LC_CTYPE="} {
+			if strings.HasPrefix(kv, k) && len(kv) > len(k) {
+				return nil
+			}
+		}
+	}
+	if goos == "darwin" {
+		return []string{"LANG=en_US.UTF-8"}
+	}
+	return []string{"LANG=C.UTF-8"}
+}
+
 // terminalCommand builds the login shell started in home. For zsh it starts
 // through the wrapper dir (ZDOTDIR), passing the user's real ZDOTDIR along.
 func terminalCommand(shell, home string) *exec.Cmd {
 	cmd := exec.Command(shell, "-l")
 	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	cmd.Env = append(append(os.Environ(), "TERM=xterm-256color"), localeEnv(os.Environ(), runtime.GOOS)...)
 	if filepath.Base(shell) != "zsh" {
 		return cmd
 	}

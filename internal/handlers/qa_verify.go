@@ -261,13 +261,17 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 		f.Diff = d
 		kept = append(kept, f)
 	}
+	threads, posted := h.agentThreads(ctx, lc, iid)
 	fs := []gin.H{}
 	for _, s := range srcs {
 		for _, f := range s.open {
 			item := gin.H{"id": verifyRef(primaryID, s.review.ID, f.ID), "severity": f.Severity, "file": f.File, "line": f.Line, "title": f.Title, "body": f.Body, "suggestion": f.Suggestion, "raisedAt": s.review.HeadSHA}
-			if v := lc.threadResolved(ctx, iid, f.NoteID); v != nil {
+			if th := threadOf(threads, f.NoteID); th != nil && th.Resolved != nil {
+				item["threadResolved"] = *th.Resolved
+			} else if v := lc.threadResolved(ctx, iid, f.NoteID); v != nil {
 				item["threadResolved"] = *v
 			}
+			addReplies(item, threads, f.NoteID, posted.author, red)
 			if f.Verdict != "" {
 				item["previousVerdict"] = f.Verdict
 			}
@@ -283,7 +287,12 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 		"files":        kept,
 		"omittedFiles": omitted,
 		"verdicts":     []string{"fixed", "not_fixed", "partly", "obsolete"},
-		"guidance":     "For each finding decide from the changes made after the commit it was raised at (raisedAt; the diff below may start earlier when several reviews are open): fixed (the problem is gone), not_fixed (still there), partly (improved but not done) or obsolete (the code it was about was removed or rewritten so it no longer applies). Give one line of evidence (file:line or what changed). Don't raise new findings here.",
+		"guidance":     "For each finding decide from the changes made after the commit it was raised at (raisedAt; the diff below may start earlier when several reviews are open): fixed (the problem is gone), not_fixed (still there), partly (improved but not done) or obsolete (the code it was about was removed or rewritten so it no longer applies). Give one line of evidence (file:line or what changed). Don't raise new findings here." + threadGuidance,
+	}
+	if threads != nil {
+		if cs := commentsSince(threads.general, reviewPostedTime(srcs[0].review)); len(cs) > 0 {
+			out["comments"] = agentNotes(cs, agentCommentCount, red)
+		}
 	}
 	if compareNote != "" {
 		out["compareNote"] = compareNote
@@ -298,9 +307,23 @@ func (h *QARadarHandler) VerifyContext(c *gin.Context) {
 	redactions += rn
 	applyRules(out, rules)
 	if c.Query("claim") == "1" {
+		rechecking := found && h.recheckFresh(&v)
 		switch {
+		case rechecking && v.RecheckBy == userID:
+			// A person asked for a re-check (D2): their agent takes it; the
+			// earlier verdicts stay until it submits.
+			now := h.now()
+			v.RecheckAt = &now
+			if err := h.db.Model(&v).Update("recheck_at", now).Error; err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to claim"})
+				return
+			}
+			h.saveRules(rules, "", v.ID)
+			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": true, "recheck": true}
+		case rechecking:
+			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "Another person's agent is re-checking this commit"}
 		case found && v.Status != "claimed":
-			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "This commit was already verified"}
+			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "This commit was already verified; a person can ask for a re-check in the Hub"}
 		case found && v.ClaimedBy != userID && h.now().Sub(v.UpdatedAt) < reviewClaimTTL:
 			out["verification"] = gin.H{"id": v.ID, "status": v.Status, "claimed": false, "note": "Another person's agent is verifying this commit"}
 		default:
@@ -335,7 +358,53 @@ func verificationDTO(v *models.MRVerification) gin.H {
 	}
 	return gin.H{"id": v.ID, "linkId": v.LinkID, "iid": v.IID, "reviewId": v.ReviewID, "fromSha": v.FromSHA, "headSha": v.HeadSHA,
 		"status": v.Status, "claimedBy": v.ClaimedBy, "agent": v.Agent, "model": v.Model, "summary": v.Summary,
-		"verdicts": vs, "counts": counts, "rules": rulesOf(v.RulesJSON), "createdAt": v.CreatedAt, "updatedAt": v.UpdatedAt}
+		"verdicts": vs, "counts": counts, "rules": rulesOf(v.RulesJSON), "createdAt": v.CreatedAt, "updatedAt": v.UpdatedAt,
+		"recheckBy": v.RecheckBy, "recheckAt": v.RecheckAt}
+}
+
+// recheckFresh: a re-check a person asked for is running (its claim has not
+// expired).
+func (h *QARadarHandler) recheckFresh(v *models.MRVerification) bool {
+	return v.RecheckBy != "" && v.RecheckAt != nil && h.now().Sub(*v.RecheckAt) < reviewClaimTTL
+}
+
+// mergeVerdicts puts new verdicts into a check's rows (D2). A resolved row
+// stays as it is; any other row takes the new verdict and evidence, and a
+// replied row can be applied again. A changed verdict keeps the old one in
+// Previous. Rows the new verdicts don't name stay.
+func mergeVerdicts(vs, in []models.FindingVerdict) []models.FindingVerdict {
+	pos := map[string]int{}
+	for i := range vs {
+		pos[vs[i].FindingID] = i
+	}
+	for _, x := range in {
+		i, ok := pos[x.FindingID]
+		if !ok {
+			pos[x.FindingID] = len(vs)
+			vs = append(vs, x)
+			continue
+		}
+		old := vs[i]
+		if old.Applied == "resolved" {
+			continue
+		}
+		x.Previous = old.Previous
+		if old.Verdict != "" && old.Verdict != x.Verdict {
+			x.Previous = old.Verdict
+		}
+		vs[i] = x
+	}
+	return vs
+}
+
+// unapplied: some row still waits for a person's Resolve / Reply.
+func unapplied(vs []models.FindingVerdict) bool {
+	for _, x := range vs {
+		if x.Applied == "" {
+			return true
+		}
+	}
+	return false
 }
 
 type verifySubmitInput struct {
@@ -355,13 +424,19 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 	if !qaLoad(h.db, c, userID, c.Param("id"), &v, ViewerRole, "Verification not found") {
 		return
 	}
-	if v.ClaimedBy != userID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Only the person who claimed this check can submit it"})
-		return
-	}
-	if v.Status == "applied" {
-		c.JSON(http.StatusConflict, gin.H{"error": "This check was already applied"})
-		return
+	recheck := v.RecheckBy != "" && v.RecheckBy == userID
+	if !recheck {
+		switch {
+		case h.recheckFresh(&v):
+			c.JSON(http.StatusConflict, gin.H{"error": "Another person's agent is re-checking this commit"})
+			return
+		case v.ClaimedBy != userID:
+			c.JSON(http.StatusForbidden, gin.H{"error": "Only the person who claimed this check can submit it"})
+			return
+		case v.Status == "applied":
+			c.JSON(http.StatusConflict, gin.H{"error": "This check was already applied; ask for a re-check in the Hub to run it again"})
+			return
+		}
 	}
 	var in verifySubmitInput
 	if err := c.ShouldBindJSON(&in); err != nil {
@@ -386,13 +461,25 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("verdict %d: unknown finding %q", i+1, x.FindingID)})
 			return
 		}
+		if vr.fs[rid][idx].Resolved {
+			continue // a person already closed it: nothing to judge
+		}
 		ev, _ := capRunes(strings.TrimSpace(x.Evidence), 1000)
 		ev, _ = notecards.Redact(ev)
 		out = append(out, models.FindingVerdict{FindingID: x.FindingID, ReviewID: rid, Verdict: x.Verdict, Evidence: ev})
 		vr.fs[rid][idx].Verdict, vr.fs[rid][idx].VerifiedSHA = x.Verdict, v.HeadSHA
 	}
-	b, _ := json.Marshal(out)
-	v.VerdictsJSON, v.Status = string(b), "submitted"
+	var prev []models.FindingVerdict
+	if v.VerdictsJSON != "" {
+		_ = json.Unmarshal([]byte(v.VerdictsJSON), &prev)
+	}
+	all := mergeVerdicts(prev, out)
+	b, _ := json.Marshal(all)
+	v.VerdictsJSON = string(b)
+	if v.Status != "applied" || unapplied(all) {
+		v.Status = "submitted"
+	}
+	v.RecheckBy, v.RecheckAt = "", nil
 	v.Summary, _ = capRunes(in.Summary, reviewTextCap)
 	v.Summary, _ = notecards.Redact(v.Summary)
 	v.Model, _ = capRunes(strings.TrimSpace(in.Model), 100)
@@ -402,7 +489,11 @@ func (h *QARadarHandler) SubmitVerification(c *gin.Context) {
 	vr.save()
 	h.db.Save(&v)
 	invalidateQACaches(userID, v.WorkspaceID)
-	h.audit(userID, r, v.LinkID, v.IID, v.HeadSHA, "verify_submit", v.Agent, v.Model, fmt.Sprintf("%d verdicts", len(out)))
+	action := "verify_submit"
+	if recheck {
+		action = "verify_recheck"
+	}
+	h.audit(userID, r, v.LinkID, v.IID, v.HeadSHA, action, v.Agent, v.Model, fmt.Sprintf("%d verdicts", len(out)))
 	vc := map[string]int{}
 	for _, x := range out {
 		vc[x.Verdict]++
@@ -493,6 +584,7 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 		short = short[:8]
 	}
 	sent, failed := 0, 0
+	resolved := [][2]string{} // review id, finding id
 	for i := range vs {
 		action := want[vs[i].FindingID]
 		if action == "" || vs[i].Applied != "" {
@@ -532,20 +624,52 @@ func (h *QARadarHandler) ApplyVerification(c *gin.Context) {
 			continue
 		}
 		if action == "resolve" {
-			vs[i].Applied, f.Resolved = "resolved", true
+			vs[i].Applied = "resolved"
+			resolved = append(resolved, [2]string{rid, fid})
 		} else {
 			vs[i].Applied = "replied"
 		}
 		vs[i].ApplyError = ""
 		sent++
 	}
+	// Re-read the check before writing: a re-check submit may have landed
+	// while GitLab / GitHub answered; only this click's rows change.
+	touched := map[string]models.FindingVerdict{}
+	for _, x := range vs {
+		if want[x.FindingID] != "" {
+			touched[x.FindingID] = x
+		}
+	}
+	var fresh models.MRVerification
+	if err := h.db.First(&fresh, "id = ?", v.ID).Error; err == nil {
+		var cur []models.FindingVerdict
+		_ = json.Unmarshal([]byte(fresh.VerdictsJSON), &cur)
+		for i := range cur {
+			if x, ok := touched[cur[i].FindingID]; ok && cur[i].Applied == "" {
+				cur[i].Applied, cur[i].ApplyError = x.Applied, x.ApplyError
+			}
+		}
+		vs, v = cur, fresh
+	}
 	b, _ := json.Marshal(vs)
 	v.VerdictsJSON = string(b)
 	if sent > 0 {
 		v.Status = "applied"
 	}
-	vr.save()
-	h.db.Save(&v)
+	// Mark the resolved findings on freshly read reviews (same reason).
+	if len(resolved) > 0 {
+		fr := h.newVerifyReviews(v.LinkID, v.IID)
+		for _, x := range resolved {
+			if _, i := fr.finding(x[0], x[1]); i >= 0 {
+				fr.fs[x[0]][i].Resolved = true
+			}
+		}
+		fr.save()
+	}
+	h.db.Model(&v).Updates(map[string]any{"verdicts_json": v.VerdictsJSON, "status": v.Status})
+	if sent > 0 {
+		h.endIdleRechecks(v.LinkID, v.IID)
+	}
 	invalidateQACaches(userID, v.WorkspaceID)
 	h.audit(userID, r, v.LinkID, v.IID, v.HeadSHA, "verify_apply", "", "", fmt.Sprintf("%d sent, %d failed", sent, failed))
 	if sent > 0 {

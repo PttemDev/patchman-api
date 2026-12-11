@@ -217,6 +217,27 @@ func regCtx[In any](s *mcpsdk.Server, name, desc string, h func(context.Context,
 		})
 }
 
+// shaper is implemented by data-tool inputs that embed shapeIn.
+type shaper interface{ detail() string }
+
+// regShaped is regCtx for a data tool: its reply is shaped by p for the
+// caller's detail level (shape.go) before the usual compaction.
+func regShaped[In shaper](s *mcpsdk.Server, name, desc string, p shapeProfile, h func(context.Context, In) (int, string)) {
+	mcpsdk.AddTool(s, &mcpsdk.Tool{Name: name, Description: desc, Annotations: annotationsFor(name)},
+		func(ctx context.Context, req *mcpsdk.CallToolRequest, in In) (*mcpsdk.CallToolResult, any, error) {
+			if ok, why := confirmCall(ctx, req, name); !ok {
+				return declined(why)
+			}
+			stop := withProgress(ctx, req, name)
+			defer stop()
+			code, body := h(ctx, in)
+			if code < 400 {
+				body = shapeReply(body, in.detail(), p)
+			}
+			return result(code, body)
+		})
+}
+
 // declined is the result of a call the user refused when asked.
 func declined(why string) (*mcpsdk.CallToolResult, any, error) {
 	b, _ := json.Marshal(map[string]string{"error": why, "nextStep": "Don't retry; ask the user what they want instead."})
@@ -248,8 +269,17 @@ func BuildServerAs(engine *gin.Engine, jwtSecret, userID string, scopes mcpscope
 // session — only then are the instructions sent, so only then is the list of
 // memories the user can read looked up for them.
 func BuildServerFor(engine *gin.Engine, jwtSecret, userID string, scopes mcpscope.ToolScopes, agent, project string, initialize bool) *mcpsdk.Server {
+	return BuildServerWith(engine, jwtSecret, userID, scopes, agent, project, initialize, false)
+}
+
+// BuildServerWith is BuildServerFor; lean selects lean tool mode (lean.go):
+// tools/list shows a small core set plus find_tools / call_tool.
+func BuildServerWith(engine *gin.Engine, jwtSecret, userID string, scopes mcpscope.ToolScopes, agent, project string, initialize, lean bool) *mcpsdk.Server {
 	var opts *mcpsdk.ServerOptions
 	instr := serverInstructions(scopes)
+	if lean {
+		instr = leanInstructions(scopes)
+	}
 	if initialize && scopes.Allows(mcpscope.GroupNotes) {
 		dc := &caller{engine: engine, jwtSecret: jwtSecret, userID: userID, agent: agent, project: project}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -353,6 +383,10 @@ func BuildServerFor(engine *gin.Engine, jwtSecret, userID string, scopes mcpscop
 	}
 	registerResources(s, c, scopes)
 	registerPrompts(s, c, scopes)
+	if lean {
+		registerLeanTools(s)
+		s.AddReceivingMiddleware(leanMiddleware)
+	}
 
 	return s
 }

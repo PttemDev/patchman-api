@@ -22,14 +22,14 @@ import (
 type qaRadarIn struct {
 	WorkspaceID string `json:"workspaceId,omitempty" jsonschema:"QA space: a workspace id (see the Hub's space picker); empty = your personal space"`
 	Mine        bool   `json:"mine,omitempty" jsonschema:"true = your Inbox (MRs waiting for your review, your stuck MRs, Jira issues in a test status assigned to you)"`
-	Signal      string `json:"signal,omitempty" jsonschema:"only MRs with this signal: stuck | unverifiedFixes | awaitingReview | noJira | jiraMismatch | noTests | large | collision | aiAssisted"`
+	Signal      string `json:"signal,omitempty" jsonschema:"only MRs with this signal: stuck | authorReplied | unverifiedFixes | awaitingReview | noJira | jiraMismatch | noTests | large | collision | aiAssisted"`
 	Refresh     bool   `json:"refresh,omitempty" jsonschema:"bypass the 60 s cache"`
 }
 
 // allowJira: the token has the jira group; without it Jira keys, statuses
 // and Jira-derived signals are left out of the reply.
 func registerQARadarTools(s *mcpsdk.Server, c *caller, allowJira bool) {
-	regCtx(s, "qa_radar", "CR + QA Hub MR Radar: open merge requests of the Git projects linked in a QA space, one line each (project!iid, title, author, reviewers, pipeline, Jira key + status, signals), plus recently merged MRs whose Jira issue isn't done. mine=true gives your Inbox instead. Signals are per-MR facts (stuck, unverifiedFixes = posted findings with new commits and no fix check yet, awaitingReview, noJira, jiraMismatch, noTests, large, collision, possibly AI-assisted), never per person. Read-only.",
+	regCtx(s, "qa_radar", "CR + QA Hub MR Radar: open merge requests of the Git projects linked in a QA space, one line each (project!iid, title, author, reviewers, pipeline, Jira key + status, signals), plus recently merged MRs whose Jira issue isn't done. mine=true gives your Inbox instead. Signals are per-MR facts (stuck, authorReplied = the MR author answered last on an open finding's thread, unverifiedFixes = posted findings with new commits and no fix check yet, awaitingReview, noJira, jiraMismatch, noTests, large, collision, possibly AI-assisted), never per person. Read-only.",
 		func(ctx context.Context, in qaRadarIn) (int, string) {
 			if e := qaRadarSignalError(in.Signal); e != "" {
 				return 400, e
@@ -331,7 +331,7 @@ func compactQAInbox(body string, allowJira bool) string {
 	} else if d.JiraTruncated {
 		b.WriteString(" More Jira test issues exist than shown (50 per connection).")
 	}
-	label := map[string]string{"review": "Waiting for your review", "stuck": "Your MR is stuck", "test": "To test (Jira)"}
+	label := map[string]string{"review": "Waiting for your review", "stuck": "Your MR is stuck", "test": "To test (Jira)", "verify": "Fix check to run or apply", "replied": "The author replied on your findings"}
 	if !allowJira {
 		b.WriteString(" Jira items hidden: this token lacks the jira tool group.")
 	}

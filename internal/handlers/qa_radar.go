@@ -118,6 +118,8 @@ type radarMR struct {
 	VerifyID string `json:"verifyId,omitempty"`
 	// VerifyPending: verdicts of that check nobody applied yet (submitted only).
 	VerifyPending int `json:"verifyPending,omitempty"`
+	// Replied: open posted findings whose thread the MR author answered last.
+	Replied int `json:"replied,omitempty"`
 	// Readiness: "Hazır mı?" + "Top kimde?" at the head (QA_MR_LOOP_RFC Q1.b).
 	Readiness    *qalink.Readiness `json:"readiness,omitempty"`
 	verifyOwners []string          // user ids: who posted / claimed the source reviews (the MR author is added in the Inbox, D10)
@@ -125,6 +127,13 @@ type radarMR struct {
 	paths        []string          // nil = not fetched
 	description  string            // key extraction only
 	link         *models.QAProjectLink
+	f            *radarFetcher // the link's fetcher (copied per use)
+	replyOwners  []string      // user ids: who posted / claimed reviews with open findings (Replied)
+	// repliedNotes: thread ids of open findings the author answered last;
+	// threadsAnswered: the author answered last on every unresolved thread
+	// (both known only when the threads were read; D4 turn indicator).
+	repliedNotes    map[string]bool
+	threadsAnswered bool
 }
 
 type radarReview struct {
@@ -132,6 +141,10 @@ type radarReview struct {
 	Status  string `json:"status"`
 	Pending int    `json:"pending"` // findings waiting for a decision
 	Posted  int    `json:"posted"`
+	Clean   bool   `json:"clean,omitempty"` // finished with nothing to fix
+	// PostedBy: who posted / finished it — that reviewer's Inbox drops the
+	// MR's "review" item for this head.
+	PostedBy string `json:"-"`
 }
 
 type radarLink struct {
@@ -349,6 +362,7 @@ func (h *QARadarHandler) compute(ctx context.Context, userID string, links []mod
 			}
 			for _, m := range append(append([]*radarMR{}, open...), merged...) {
 				m.link = l
+				m.f = f
 				m.LinkID = l.ID
 				m.GitConnectionID = l.GitConnectionID
 				m.Project = l.GitProject
@@ -416,6 +430,9 @@ func (h *QARadarHandler) compute(ctx context.Context, userID string, links []mod
 				m.Signals = append(m.Signals, qalink.Signal{Kind: qalink.SigUnverifiedFixes, Reason: strconv.Itoa(m.OpenFindings) + " findings"})
 			}
 		}
+	}
+	if !sig.Disabled[qalink.SigAuthorReplied] {
+		h.attachReplies(ctx, res.MRs)
 	}
 	h.attachReadiness(res.MRs, userID, settings.WorkspaceID)
 	// GitHub has no MR "versions": remember each head the radar sees, so the
@@ -1274,7 +1291,7 @@ func (h *QARadarHandler) attachReviews(mrs []*radarMR) {
 	}
 	for _, m := range mrs {
 		if r, ok := by[m.LinkID+"|"+strconv.FormatInt(m.IID, 10)+"|"+m.HeadSHA]; ok {
-			rv := &radarReview{ID: r.ID, Status: r.Status}
+			rv := &radarReview{ID: r.ID, Status: r.Status, Clean: r.Clean, PostedBy: r.PostedBy}
 			for _, f := range reviewFindings(r) {
 				switch f.Status {
 				case "pending", "approved":

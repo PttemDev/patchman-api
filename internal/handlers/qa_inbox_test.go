@@ -61,3 +61,37 @@ func TestInboxJQLEscapes(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+// The reviewer's "review" item leaves the Inbox once they posted or finished
+// (nothing to fix) a review at the MR's current head; another person's
+// review, or a draft, keeps it.
+func TestInboxDropsReviewAfterOwnFinish(t *testing.T) {
+	mk := func(rv *radarReview) *radarResult {
+		return &radarResult{
+			Me: map[string]string{"gl1": "alice"},
+			MRs: []*radarMR{{Ref: "l1!1", GitConnectionID: "gl1", HeadSHA: "h1",
+				Author: radarUser{Username: "bob"}, Reviewers: []radarUser{{Username: "alice"}}, Review: rv}},
+		}
+	}
+	count := func(res *radarResult) int {
+		n := 0
+		for _, it := range inboxFromRadar(res, "u-alice") {
+			if it.Kind == "review" {
+				n++
+			}
+		}
+		return n
+	}
+	if count(mk(nil)) != 1 {
+		t.Fatal("unreviewed MR must be in the Inbox")
+	}
+	if count(mk(&radarReview{Status: "draft", PostedBy: ""})) != 1 {
+		t.Error("a draft review keeps the item")
+	}
+	if count(mk(&radarReview{Status: "posted", Clean: true, PostedBy: "u-other"})) != 1 {
+		t.Error("someone else's review keeps the item")
+	}
+	if count(mk(&radarReview{Status: "posted", Clean: true, PostedBy: "u-alice"})) != 0 {
+		t.Error("own finished review must drop the item")
+	}
+}

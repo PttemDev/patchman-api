@@ -86,13 +86,13 @@ func (h *GitOpsHandler) UpdateBranch(c *gin.Context) {
 	detail := gin.H{"repoId": repo.ID, "branch": name, "upstream": remote + "/" + rb}
 	_, stderr, err := h.runGit(ctx, env, "-C", repo.LocalPath, "fetch", remote, "refs/heads/"+rb+":refs/heads/"+name)
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "branch_update", false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, "branch_update", false, detail)
 		diverged := strings.Contains(stderr, "non-fast-forward") || strings.Contains(stderr, "rejected")
 		c.JSON(http.StatusConflict, gin.H{"error": "git fetch: " + gitErrMsg(stderr, err), "diverged": diverged})
 		return
 	}
 	after, _, _ := h.runGit(ctx, nil, "-C", repo.LocalPath, "rev-parse", "refs/heads/"+name)
-	auditGit(h.db, userID, repo.ConnectionID, "branch_update", true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, "branch_update", true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true, "updated": strings.TrimSpace(before) != strings.TrimSpace(after)}})
 }
 
@@ -129,7 +129,7 @@ func (h *GitOpsHandler) SetUpstream(c *gin.Context) {
 		args = []string{"-C", repo.LocalPath, "branch", "--set-upstream-to=" + up, name}
 	}
 	_, stderr, err := h.runGit(ctx, nil, args...)
-	auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "branch_upstream", err == nil, gin.H{"repoId": repo.ID, "branch": name, "upstream": up})
+	auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "branch_upstream", err == nil, gin.H{"repoId": repo.ID, "branch": name, "upstream": up})
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "git branch: " + gitErrMsg(stderr, err)})
 		return
@@ -252,7 +252,7 @@ func (h *GitOpsHandler) DeleteRemoteBranch(c *gin.Context) {
 	}
 	defer cleanup()
 	_, stderr, err := h.runGit(ctx, env, "-C", repo.LocalPath, "push", remote, "--delete", branch)
-	auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "remote_branch_delete", err == nil, gin.H{"repoId": repo.ID, "remote": remote, "branch": branch})
+	auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "remote_branch_delete", err == nil, gin.H{"repoId": repo.ID, "remote": remote, "branch": branch})
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "git push --delete: " + gitErrMsg(stderr, err)})
 		return
@@ -284,7 +284,7 @@ func (h *GitOpsHandler) DeleteTag(c *gin.Context) {
 		return
 	}
 	_, stderr, err := h.runGit(ctx, nil, "-C", repo.LocalPath, "tag", "-d", name)
-	auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "tag_delete", err == nil, gin.H{"repoId": repo.ID, "tag": name})
+	auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "tag_delete", err == nil, gin.H{"repoId": repo.ID, "tag": name})
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "git tag -d: " + gitErrMsg(stderr, err)})
 		return
@@ -331,7 +331,7 @@ func (h *GitOpsHandler) AddWorktree(c *gin.Context) {
 	}
 	args = append(args, "--", path, ref)
 	_, stderr, err := h.runGit(ctx, nil, args...)
-	auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "worktree_add", err == nil, gin.H{"repoId": repo.ID, "ref": ref, "newBranch": nb})
+	auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "worktree_add", err == nil, gin.H{"repoId": repo.ID, "ref": ref, "newBranch": nb})
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "git worktree add: " + gitErrMsg(stderr, err)})
 		return

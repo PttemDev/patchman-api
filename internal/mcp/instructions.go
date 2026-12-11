@@ -12,7 +12,8 @@ import (
 const connectionRules = `Connections (databases, Elasticsearch, Redis, Kafka, S3, Kubernetes, Grafana, RabbitMQ, Graylog, Jira, observability, Git, Google Cloud):
 - Find a connection's id with the matching list_*_connections tool, then pass it as connectionId (Google Cloud: list_gcp_credentials → credentialId). It is resolved under your grants: you see the user's own connections and the ones shared with them.
 - A connection kept only in the PatchMan desktop app (local scope) is reachable only through the desktop app's MCP server (patchman-local), not through a hosted PatchMan server.
-- Tool annotations say which tools only read (readOnlyHint) and which may change things (destructiveHint). Writes still need the user's grants, and some need allowWrite=true on a read-write connection.`
+- Tool annotations say which tools only read (readOnlyHint) and which may change things (destructiveHint). Writes still need the user's grants, and some need allowWrite=true on a read-write connection.
+- Data replies (rows, hits, messages) are compact by default: long values cut, repeats grouped. A truncated note says what was left out and the exact call for the rest. Narrow first (time range, filters, count before fetching). If the user needs everything, call again with detail=full or page as the note says, and tell them a compact view was shown.`
 
 const gitRules = `Git tools (GitLab and GitHub):
 - list_git_connections shows each connection with runsOn: local (runs on this computer) or cloud (runs on the PatchMan server). Use any of them the same way; PatchMan routes the call.

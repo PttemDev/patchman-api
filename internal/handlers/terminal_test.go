@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -67,6 +68,7 @@ func TestTerminalShellRefusesWhenNotEmbedded(t *testing.T) {
 }
 
 func TestTerminalCommandPlainShell(t *testing.T) {
+	t.Setenv("LANG", "tr_TR.UTF-8") // a locale is set: the env passes as is
 	home := t.TempDir()
 	cmd := terminalCommand("/bin/bash", home)
 	if !reflect.DeepEqual(cmd.Args, []string{"/bin/bash", "-l"}) {
@@ -77,5 +79,40 @@ func TestTerminalCommandPlainShell(t *testing.T) {
 	}
 	if want := append(os.Environ(), "TERM=xterm-256color"); !reflect.DeepEqual(cmd.Env, want) {
 		t.Fatalf("env = %v", cmd.Env)
+	}
+}
+
+// An app started from the Dock has no locale: the shell gets a UTF-8 one, or
+// bash's readline mangles non-ASCII input (an em dash became Meta-b).
+func TestTerminalCommandAddsUTF8Locale(t *testing.T) {
+	for _, k := range []string{"LANG", "LC_ALL", "LC_CTYPE"} {
+		t.Setenv(k, "")
+	}
+	cmd := terminalCommand("/bin/bash", t.TempDir())
+	want := "LANG=C.UTF-8"
+	if runtime.GOOS == "darwin" {
+		want = "LANG=en_US.UTF-8"
+	}
+	if got := cmd.Env[len(cmd.Env)-1]; got != want {
+		t.Fatalf("last env = %q, want %q", got, want)
+	}
+}
+
+func TestLocaleEnv(t *testing.T) {
+	cases := []struct {
+		env  []string
+		goos string
+		want []string
+	}{
+		{nil, "darwin", []string{"LANG=en_US.UTF-8"}},
+		{[]string{"HOME=/h", "LANG="}, "linux", []string{"LANG=C.UTF-8"}},
+		{[]string{"LANG=tr_TR.UTF-8"}, "darwin", nil},
+		{[]string{"LC_ALL=C"}, "darwin", nil}, // the person chose one: keep it
+		{[]string{"LC_CTYPE=UTF-8"}, "darwin", nil},
+	}
+	for _, c := range cases {
+		if got := localeEnv(c.env, c.goos); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("localeEnv(%v, %s) = %v, want %v", c.env, c.goos, got, c.want)
+		}
 	}
 }

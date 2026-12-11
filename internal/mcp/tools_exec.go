@@ -46,12 +46,12 @@ func withQuery(path string, v url.Values) string {
 
 func registerConnectionDiscoveryTools(s *mcpsdk.Server, c *caller) {
 	list := func(name, path, kind string) {
-		reg(s, name, "List the "+kind+" connections you can access (owner + granted). Read-only; returns ids to use with the other tools."+connNote,
+		reg(s, name, "List the "+kind+" connections you can access (owner + granted). Read-only; returns ids for the other tools."+connNote,
 			func(_ struct{}) (int, string) { return c.call("GET", path, nil) })
 	}
 	// Git connections from this computer and (signed in) the PatchMan server,
 	// merged, each tagged runsOn local|cloud — see gitroute.go.
-	reg(s, "list_git_connections", "List the Git connections you can access (owner + granted). Read-only; returns ids to use with the other tools."+connNote,
+	reg(s, "list_git_connections", "List the Git connections you can access (owner + granted). Read-only; returns ids for the other tools."+connNote,
 		func(_ struct{}) (int, string) { return c.listGitConnections(context.Background()) })
 	list("list_db_connections", "/api/db-connections", "database")
 	list("list_es_connections", "/api/es-connections", "Elasticsearch")
@@ -192,16 +192,24 @@ func registerHTTPExecTools(s *mcpsdk.Server, c *caller) {
 type runDBQueryIn struct {
 	ConnectionID string `json:"connectionId" jsonschema:"target DB connection id (see list_db_connections)"`
 	Query        string `json:"query" jsonschema:"the query to run: SQL, or Mongo shell syntax like db.coll.find({filter}, {projection})"`
-	Limit        *int   `json:"limit,omitempty" jsonschema:"max rows (default 500; 0 = uncapped, owner only)"`
+	Limit        *int   `json:"limit,omitempty" jsonschema:"max rows (default 50, or 500 with detail=full; 0 = uncapped, owner only)"`
 	Offset       int    `json:"offset,omitempty" jsonschema:"row offset for pagination"`
 	AllowWrite   bool   `json:"allowWrite,omitempty" jsonschema:"set true to run a write (SQL INSERT/UPDATE/DELETE; Mongo insertOne/insertMany/updateOne/updateMany/replaceOne/deleteOne/deleteMany). Also needs read-write enabled on the connection and owner/co-owner access (default false)"`
 	ConfirmCost  bool   `json:"confirmCost,omitempty" jsonschema:"BigQuery only: set true ONLY after the user agreed to the scan size a previous call reported (costConfirm). Never set it on your own"`
+	shapeIn
 }
 
 func registerDBExecTools(s *mcpsdk.Server, c *caller) {
-	regCtx(s, "run_db_query",
+	regShaped(s, "run_db_query",
 		"Run a query against a saved DB connection (Postgres/MySQL/SQL Server/Mongo/BigQuery). Read-only by default; a write runs only with allowWrite=true on a connection whose owner enabled read-write (list_db_connections shows allowWrite), and only for its owner or a co-owner. Mongo: updateMany/deleteMany refuse an empty filter; a mongosh script (JavaScript: use <db>, variables, print, forEach, toArray, ?. / ??…) runs in a sandbox; each top-level expression's value and the print output come back as results, and every write call needs allowWrite on a read-write connection. BigQuery: every query is dry-run first; one over the user's scan limit is refused, one over their ask threshold returns costConfirm with the size."+connNote,
+		dbShape,
 		func(ctx context.Context, in runDBQueryIn) (int, string) {
+			// Compact default: 50 rows instead of the backend's 500. An
+			// explicit limit always wins; detail=full keeps the backend default.
+			if in.Limit == nil && in.detail() != "full" {
+				n := 50
+				in.Limit = &n
+			}
 			return c.callCtx(ctx, "POST", "/api/db-query/execute", in)
 		})
 }
@@ -230,10 +238,11 @@ type esDataViewSearchIn struct {
 	From        string `json:"from,omitempty" jsonschema:"range start: ISO-8601 or date math like now-1h (default now-15m)"`
 	To          string `json:"to,omitempty" jsonschema:"range end (default now)"`
 	Query       string `json:"query,omitempty" jsonschema:"Lucene query_string, e.g. level:error AND service:api"`
-	Size        int    `json:"size,omitempty" jsonschema:"hits per page (default 50, max 500)"`
+	Size        int    `json:"size,omitempty" jsonschema:"hits per page (default 20, or 50 with detail=full; max 500)"`
 	Histogram   bool   `json:"histogram,omitempty" jsonschema:"also return a time histogram of matching docs"`
 	PitID       string `json:"pitId,omitempty" jsonschema:"pitId from the previous page (paging)"`
 	SearchAfter []any  `json:"searchAfter,omitempty" jsonschema:"the last hit's sort array from the previous page (paging)"`
+	shapeIn
 }
 type esRequestIn struct {
 	ID         string `json:"id" jsonschema:"Elasticsearch connection id"`
@@ -241,6 +250,7 @@ type esRequestIn struct {
 	Path       string `json:"path" jsonschema:"ES API path, e.g. /myindex/_search"`
 	Body       any    `json:"body,omitempty" jsonschema:"request body: a JSON value (query DSL) or a string (NDJSON for _bulk)"`
 	AllowWrite bool   `json:"allowWrite,omitempty" jsonschema:"allow a mutating request; still requires a write grant (default false)"`
+	shapeIn
 }
 
 func registerESTools(s *mcpsdk.Server, c *caller) {
@@ -260,8 +270,9 @@ func registerESTools(s *mcpsdk.Server, c *caller) {
 			}
 			return c.callCtx(ctx, "GET", withQuery("/api/es/"+url.PathEscape(in.ID)+"/mapping", v), nil)
 		})
-	regCtx(s, "es_request",
+	regShaped(s, "es_request",
 		"Send a raw Elasticsearch request. Read-only by default; set allowWrite=true for a mutating request, which still requires a write grant."+connNote,
+		esSearchShape,
 		func(ctx context.Context, in esRequestIn) (int, string) {
 			return c.callCtx(ctx, "POST", "/api/es/"+url.PathEscape(in.ID)+"/request", in)
 		})
@@ -284,8 +295,9 @@ func registerESTools(s *mcpsdk.Server, c *caller) {
 			}
 			return c.callCtx(ctx, "GET", withQuery(p, v), nil)
 		})
-	regCtx(s, "es_data_view_search",
+	regShaped(s, "es_data_view_search",
 		"Search logs/documents through a Kibana data view, like Kibana Discover: the data view's time field filters by from/to (ISO or ES date math, default now-15m..now) and sorts newest first; query is Lucene query_string syntax (empty = all). Returns hits, total and (histogram=true) a time histogram. For the next page pass the previous pitId and the last hit's sort array as searchAfter. Read-only."+connNote,
+		esDataViewShape,
 		func(ctx context.Context, in esDataViewSearchIn) (int, string) {
 			body := map[string]any{
 				"space": in.Space, "from": in.From, "to": in.To, "query": in.Query,
@@ -301,7 +313,10 @@ func registerESTools(s *mcpsdk.Server, c *caller) {
 				body["searchAfter"] = in.SearchAfter
 			}
 			if in.Size == 0 {
-				body["size"] = 50
+				body["size"] = 20
+				if in.detail() == "full" {
+					body["size"] = 50
+				}
 			}
 			return c.callCtx(ctx, "POST", "/api/es/"+url.PathEscape(in.ID)+"/data-views/"+url.PathEscape(in.DataViewID)+"/search", body)
 		})
@@ -385,10 +400,11 @@ type kafkaConsumeIn struct {
 	ID          string `json:"id" jsonschema:"Kafka connection id"`
 	Topic       string `json:"topic" jsonschema:"topic to peek"`
 	Mode        string `json:"mode,omitempty" jsonschema:"first|last|offset|timestamp (default last)"`
-	N           int    `json:"n,omitempty" jsonschema:"max messages across partitions (default 100, max 5000)"`
+	N           int    `json:"n,omitempty" jsonschema:"max messages across partitions (default 20, or 100 with detail=full; max 5000)"`
 	Partition   *int32 `json:"partition,omitempty" jsonschema:"specific partition; omit or -1 = all partitions"`
 	Offset      int64  `json:"offset,omitempty" jsonschema:"start offset for mode=offset"`
 	TimestampMs int64  `json:"timestampMs,omitempty" jsonschema:"start time (ms since epoch) for mode=timestamp"`
+	shapeIn
 }
 
 func registerKafkaTools(s *mcpsdk.Server, c *caller) {
@@ -412,8 +428,9 @@ func registerKafkaTools(s *mcpsdk.Server, c *caller) {
 			}
 			return c.callCtx(ctx, "GET", withQuery("/api/kafka/"+url.PathEscape(in.ID)+"/lag", v), nil)
 		})
-	regCtx(s, "kafka_consume",
+	regShaped(s, "kafka_consume",
 		"Peek messages from a Kafka topic. Read-only: it joins no consumer group and commits no offset."+connNote,
+		kafkaShape,
 		func(ctx context.Context, in kafkaConsumeIn) (int, string) {
 			// Partition defaults to -1 (all) to match the UI: an omitted 0
 			// would otherwise read only partition 0.
@@ -427,6 +444,8 @@ func registerKafkaTools(s *mcpsdk.Server, c *caller) {
 			}
 			if in.N != 0 {
 				body["n"] = in.N
+			} else if in.detail() != "full" {
+				body["n"] = 20
 			}
 			if in.Offset != 0 {
 				body["offset"] = in.Offset
@@ -601,44 +620,44 @@ func registerDevToolsTools(s *mcpsdk.Server, c *caller) {
 const gitNote = ""
 
 type gitReposIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
 	Search       string `json:"search,omitempty" jsonschema:"filter projects by name (optional)"`
 }
 
 type gitFileIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Path         string `json:"path" jsonschema:"file path within the repo"`
 	Ref          string `json:"ref,omitempty" jsonschema:"branch/tag/commit sha (default: the repo's default branch)"`
 }
 
 type gitMRListIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	State        string `json:"state,omitempty" jsonschema:"filter: opened/closed/merged/all (default all)"`
 }
 
 type gitMRIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	IID          int64  `json:"iid" jsonschema:"the merge request IID (the per-project number shown as !N)"`
 }
 
 type gitMRNoteIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	IID          int64  `json:"iid" jsonschema:"the merge request IID (the per-project number shown as !N)"`
 	Body         string `json:"body" jsonschema:"the review comment to post (GitLab-flavored markdown)"`
 }
 
 type gitProjectIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 }
 
 type gitPipelinesIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Ref          string `json:"ref,omitempty" jsonschema:"only pipelines of this branch or tag"`
 	Status       string `json:"status,omitempty" jsonschema:"only this status: running, pending, success, failed, canceled, skipped, manual, scheduled"`
 	Source       string `json:"source,omitempty" jsonschema:"only this trigger: push, schedule, web, merge_request_event, api, trigger, pipeline"`
@@ -646,33 +665,33 @@ type gitPipelinesIn struct {
 }
 
 type gitPipelineIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Pipeline     int64  `json:"pipeline" jsonschema:"pipeline id (from git_pipelines)"`
 }
 
 type gitJobIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Job          int64  `json:"job" jsonschema:"job id (from git_pipeline)"`
 }
 
 type gitJobLogIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Job          int64  `json:"job" jsonschema:"job id (from git_pipeline)"`
 	Lines        int    `json:"lines,omitempty" jsonschema:"how many lines from the end, 20-3000 (default 300)"`
 }
 
 type gitCIVarsIn struct {
-	ConnectionID  string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project       string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID  string `json:"connectionId" jsonschema:"git connection id"`
+	Project       string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	IncludeValues bool   `json:"includeValues,omitempty" jsonschema:"also return the values of variables that are neither masked nor hidden (masked / hidden values are never returned)"`
 }
 
 type gitRunPipelineIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Ref          string `json:"ref" jsonschema:"branch or tag to run the pipeline on"`
 	Variables    []struct {
 		Key   string `json:"key"`
@@ -682,13 +701,13 @@ type gitRunPipelineIn struct {
 }
 
 type gitScheduleIn struct {
-	ConnectionID string `json:"connectionId" jsonschema:"target git connection id (see list_git_connections)"`
-	Project      string `json:"project" jsonschema:"GitLab project (numeric id or 'group/repo') or GitHub repository (numeric id or 'owner/name')"`
+	ConnectionID string `json:"connectionId" jsonschema:"git connection id"`
+	Project      string `json:"project" jsonschema:"project: id, GitLab 'group/repo' or GitHub 'owner/name'"`
 	Schedule     int64  `json:"schedule" jsonschema:"pipeline schedule id (from git_pipeline_schedules)"`
 }
 
 // gitCIWrite is the note on the CI/CD write tools.
-const gitCIWrite = " WRITE: needs a write grant on the git connection and a token that may write (GitLab: api scope, not read_api; GitHub: Actions write), plus rights on the project."
+const gitCIWrite = " WRITE: needs a git write grant and a token that may write (GitLab: api scope, not read_api; GitHub: Actions write)."
 
 func gitPath(connID, suffix string, v url.Values) string {
 	return withQuery("/api/git/connections/"+url.PathEscape(connID)+suffix, v)

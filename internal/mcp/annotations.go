@@ -130,15 +130,25 @@ func annotationsFor(name string) *mcpsdk.ToolAnnotations {
 	if !ok {
 		return nil
 	}
-	a := &mcpsdk.ToolAnnotations{
-		ReadOnlyHint:   k&kRead != 0,
-		IdempotentHint: k&kIdempotent != 0,
+	return hintsFor(k)
+}
+
+// hintsFor sends only what differs from the MCP defaults (readOnly false,
+// destructive true, idempotent false, openWorld true): every tool carries
+// these on every tools/list, so the defaults would be pure context cost.
+// destructive and idempotent mean nothing on a read-only tool.
+func hintsFor(k toolKind) *mcpsdk.ToolAnnotations {
+	a := &mcpsdk.ToolAnnotations{ReadOnlyHint: k&kRead != 0}
+	if k&kOpenWorld == 0 {
+		f := false
+		a.OpenWorldHint = &f
 	}
-	ow := k&kOpenWorld != 0
-	a.OpenWorldHint = &ow
 	if !a.ReadOnlyHint {
-		d := k&kDestructive != 0
-		a.DestructiveHint = &d
+		a.IdempotentHint = k&kIdempotent != 0
+		if k&kDestructive == 0 {
+			f := false
+			a.DestructiveHint = &f
+		}
 	}
 	return a
 }

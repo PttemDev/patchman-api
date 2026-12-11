@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -79,6 +80,19 @@ type updateEnvironmentInput struct {
 	WorkspaceID *string `json:"workspaceId"`
 	// MCPShowSecrets: let AI agents see secret variables (owner only).
 	MCPShowSecrets *bool `json:"mcpShowSecrets"`
+	// Set / Remove edit variables by key and leave the others alone (the
+	// way an AI agent changes one variable). Not together with Variables.
+	Set    []envVarPatch `json:"set"`
+	Remove []string      `json:"remove"`
+}
+
+// envVarPatch adds or changes one variable; a field left out keeps its
+// stored value (a new variable is enabled, plain and empty by default).
+type envVarPatch struct {
+	Key     string  `json:"key"`
+	Value   *string `json:"value"`
+	Enabled *bool   `json:"enabled"`
+	Secret  *bool   `json:"secret"`
 }
 
 // envVariable is the shape we serialise [{key, value, enabled, secret}]
@@ -89,6 +103,32 @@ type envVariable struct {
 	Value   string `json:"value"`
 	Enabled bool   `json:"enabled"`
 	Secret  bool   `json:"secret"`
+}
+
+// UnmarshalJSON reads a number, bool or null value as text, so a list with
+// a non-string value (an old import, a script that set a number) still
+// decodes: masking must not fail on it.
+func (v *envVariable) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Key     string          `json:"key"`
+		Value   json.RawMessage `json:"value"`
+		Enabled bool            `json:"enabled"`
+		Secret  bool            `json:"secret"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	v.Key, v.Enabled, v.Secret = raw.Key, raw.Enabled, raw.Secret
+	v.Value = ""
+	if len(raw.Value) > 0 {
+		var str string
+		if err := json.Unmarshal(raw.Value, &str); err == nil {
+			v.Value = str
+		} else if t := strings.TrimSpace(string(raw.Value)); t != "null" {
+			v.Value = t
+		}
+	}
+	return nil
 }
 
 // envResponse is the wire shape List/Update return. Adds the role of
@@ -359,11 +399,33 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 		// title change in their own list.
 		updates["name"] = *input.Name
 	}
-	if input.Variables != nil {
+	agent := noteSource(c) == noteSourceMCP
+	patching := len(input.Set) > 0 || len(input.Remove) > 0
+	switch {
+	case input.Variables != nil && patching:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Send either variables (the whole list) or set/remove, not both"})
+		return
+	case input.Variables != nil:
 		v := *input.Variables
-		// An agent shown "***" for a secret variable keeps its value.
-		if noteSource(c) == noteSourceMCP {
+		// Checked for agents only: a bad list would wipe values they can't
+		// read back. The app always sends a list it built.
+		if agent && strings.TrimSpace(v) != "" {
+			if _, ok := decodeVarsStrict(v); !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "variables must be a JSON array of {key, value, enabled, secret}"})
+				return
+			}
+		}
+		// An agent shown "***" for a secret variable keeps its value, and
+		// a secret stays secret.
+		if agent {
 			v = restoreSecretVars(v, env.Variables)
+		}
+		updates["variables"] = v
+	case patching:
+		v, err := patchVars(env.Variables, input.Set, input.Remove, agent)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
 		}
 		updates["variables"] = v
 	}
@@ -395,6 +457,10 @@ func (h *EnvironmentHandler) Update(c *gin.Context) {
 
 	h.db.First(&env, "id = ?", id)
 	notifyEnvironmentMutated(h.db, c, env.ID, realtime.EventEnvironmentUpdated)
+	// The reply goes back to the agent: same masking as List.
+	if agent && !env.MCPShowSecrets {
+		env.Variables = maskSecretValues(env.Variables)
+	}
 	c.JSON(http.StatusOK, gin.H{"data": env})
 }
 
@@ -758,7 +824,7 @@ func (h *EnvironmentHandler) RevealSecret(c *gin.Context) {
 type exportInput struct {
 	IDs            []string `json:"ids"`
 	WorkspaceID    *string  `json:"workspaceId"`
-	Format         string   `json:"format"`         // "patchman" | "postman" | "dotenv"
+	Format         string   `json:"format"` // "patchman" | "postman" | "dotenv"
 	IncludeSecrets bool     `json:"includeSecrets"`
 	EnabledOnly    bool     `json:"enabledOnly"`
 }
@@ -1013,8 +1079,12 @@ func decodeVars(s string) []envVariable {
 // "***". Used on the wire for Viewer responses; reveal endpoint
 // returns the raw value when explicitly asked.
 func maskSecretValues(s string) string {
-	vars := decodeVars(s)
-	if vars == nil {
+	vars, ok := decodeVarsStrict(s)
+	if !ok {
+		// Fail closed: a list we can't read may hold secrets.
+		return "[]"
+	}
+	if len(vars) == 0 {
 		return s
 	}
 	for i := range vars {
@@ -1057,12 +1127,12 @@ func renderPostman(env models.Environment, in exportInput) map[string]interface{
 		})
 	}
 	return map[string]interface{}{
-		"id":                       env.ID,
-		"name":                     env.Name,
-		"values":                   values,
-		"_postman_variable_scope":  "environment",
-		"_postman_exported_at":     env.UpdatedAt,
-		"_postman_exported_using":  "PatchMan",
+		"id":                      env.ID,
+		"name":                    env.Name,
+		"values":                  values,
+		"_postman_variable_scope": "environment",
+		"_postman_exported_at":    env.UpdatedAt,
+		"_postman_exported_using": "PatchMan",
 	}
 }
 
@@ -1137,32 +1207,114 @@ func randomShareToken() string {
 	return hex.EncodeToString(b) // 8 hex chars, mirrors collection share
 }
 
-// restoreSecretVars: a secret variable an agent sends back as "***" keeps its
-// stored value (matched by key).
+// restoreSecretVars is for an AI agent, which reads secrets as "***". A
+// variable whose stored copy is secret (matched by key) keeps its stored
+// value when sent back as "***", and stays secret whatever flag the agent
+// sends: dropping the flag would let the next read show it the value. A
+// plain variable's "***" is literal (the agent saw its real value).
 func restoreSecretVars(incoming, stored string) string {
 	in := decodeVars(incoming)
 	if in == nil {
 		return incoming
 	}
-	st := map[string]string{}
+	secrets := map[string]string{}
 	for _, v := range decodeVars(stored) {
-		st[v.Key] = v.Value
-	}
-	changed := false
-	for i := range in {
-		if in[i].Value == "***" {
-			if orig, ok := st[in[i].Key]; ok {
-				in[i].Value = orig
-				changed = true
-			}
+		if v.Secret {
+			secrets[v.Key] = v.Value
 		}
 	}
-	if !changed {
+	if len(secrets) == 0 {
 		return incoming
+	}
+	for i := range in {
+		orig, ok := secrets[in[i].Key]
+		if !ok {
+			continue
+		}
+		if in[i].Value == "***" {
+			in[i].Value = orig
+		}
+		in[i].Secret = true
 	}
 	b, err := json.Marshal(in)
 	if err != nil {
 		return incoming
 	}
 	return string(b)
+}
+
+// decodeVarsStrict is decodeVars that tells a bad list from an empty one.
+func decodeVarsStrict(s string) ([]envVariable, bool) {
+	if strings.TrimSpace(s) == "" {
+		return []envVariable{}, true
+	}
+	var raw []envVariable
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+// patchVars applies set / remove to the stored variables by key: remove
+// first, then set (changes every variable with that key, or appends a new
+// one). For an agent, a stored secret keeps its value on "***" and stays
+// secret, as in restoreSecretVars.
+func patchVars(stored string, set []envVarPatch, remove []string, agent bool) (string, error) {
+	vars, ok := decodeVarsStrict(stored)
+	if !ok {
+		return "", errors.New("the stored variables are not a valid list; send the whole list with variables")
+	}
+	drop := map[string]bool{}
+	for _, k := range remove {
+		if strings.TrimSpace(k) == "" {
+			return "", errors.New("remove: every entry needs a key")
+		}
+		drop[k] = true
+	}
+	out := make([]envVariable, 0, len(vars)+len(set))
+	for _, v := range vars {
+		if !drop[v.Key] {
+			out = append(out, v)
+		}
+	}
+	for _, p := range set {
+		if strings.TrimSpace(p.Key) == "" {
+			return "", errors.New("set: every variable needs a key")
+		}
+		found := false
+		for i := range out {
+			if out[i].Key != p.Key {
+				continue
+			}
+			found = true
+			locked := agent && out[i].Secret
+			if p.Value != nil && !(locked && *p.Value == "***") {
+				out[i].Value = *p.Value
+			}
+			if p.Enabled != nil {
+				out[i].Enabled = *p.Enabled
+			}
+			if p.Secret != nil && !locked {
+				out[i].Secret = *p.Secret
+			}
+		}
+		if !found {
+			nv := envVariable{Key: p.Key, Enabled: true}
+			if p.Value != nil {
+				nv.Value = *p.Value
+			}
+			if p.Enabled != nil {
+				nv.Enabled = *p.Enabled
+			}
+			if p.Secret != nil {
+				nv.Secret = *p.Secret
+			}
+			out = append(out, nv)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }

@@ -114,7 +114,7 @@ func (h *DBQueryExecuteHandler) MongoCreateIndex(c *gin.Context) {
 	keys, _ := json.Marshal(in.Keys)
 	shell := fmt.Sprintf("%s.createIndex(%s, {name: %q, unique: %v, sparse: %v, hidden: %v})", shellColl(in.mongoIndexTarget), keys, in.Name, in.Unique, in.Sparse, in.Hidden)
 	name, err := ix.MongoCreateIndex(ctx, in.DB, in.Coll, in.MongoIndexSpec)
-	h.recordHistory(c.GetString("userID"), role, conn, shell, 0, int(time.Since(start).Milliseconds()), false, errText(err))
+	h.recordHistory(c, c.GetString("userID"), role, conn, shell, 0, int(time.Since(start).Milliseconds()), false, errText(err))
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
@@ -159,7 +159,7 @@ func (h *DBQueryExecuteHandler) mongoIndexNameOp(c *gin.Context, hide bool) {
 		shell = fmt.Sprintf("%s.dropIndex(%q)", shellColl(in.mongoIndexTarget), in.Name)
 		err = ix.MongoDropIndex(ctx, in.DB, in.Coll, in.Name)
 	}
-	h.recordHistory(c.GetString("userID"), role, conn, shell, 0, int(time.Since(start).Milliseconds()), false, errText(err))
+	h.recordHistory(c, c.GetString("userID"), role, conn, shell, 0, int(time.Since(start).Milliseconds()), false, errText(err))
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return

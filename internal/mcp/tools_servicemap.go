@@ -121,6 +121,7 @@ type newRelicNRQLIn struct {
 	ConnectionID string `json:"connectionId" jsonschema:"a New Relic observability connection id (see list_observability_connections, provider newrelic)"`
 	Query        string `json:"query" jsonschema:"one NRQL query, e.g. SELECT count(*) FROM Transaction WHERE appName = 'checkout' FACET name SINCE 1 hour ago. NRQL only reads"`
 	AccountID    string `json:"accountId,omitempty" jsonschema:"New Relic account id (default: the connection's)"`
+	shapeIn
 }
 
 type newRelicEntitiesIn struct {
@@ -139,7 +140,8 @@ type newRelicAlertsIn struct {
 // registerNewRelicTools: NRQL, entity search and alert incidents on a New
 // Relic connection (read-only; the stored user key stays in PatchMan).
 func registerNewRelicTools(s *mcpsdk.Server, c *caller) {
-	regCtx(s, "newrelic_nrql", "Run one NRQL query on a New Relic connection and get its result rows (Transaction, Span, Log, Metric, SystemSample, NrAiIncident…). Read-only. Add SINCE / LIMIT to keep it small."+connNote,
+	regShaped(s, "newrelic_nrql", "Run one NRQL query on a New Relic connection and get its result rows (Transaction, Span, Log, Metric, SystemSample, NrAiIncident…). Read-only. Add SINCE / LIMIT to keep it small."+connNote,
+		nrqlShape,
 		func(ctx context.Context, in newRelicNRQLIn) (int, string) {
 			return c.callCtx(ctx, "POST", "/api/observability-connections/"+url.PathEscape(in.ConnectionID)+"/newrelic/nrql", map[string]string{"query": in.Query, "accountId": in.AccountID})
 		})

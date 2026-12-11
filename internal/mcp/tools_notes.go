@@ -66,7 +66,7 @@ type updateNoteIn struct {
 	ParentID    *string `json:"parentId,omitempty" jsonschema:"move under this folder/page id; omit to leave unchanged"`
 }
 
-const notesNote = " Notes are the team's markdown knowledge base (pages + folders, shared at any level); you see your own and those shared with you."
+const notesNote = " Notes: markdown pages and folders, your own and shared with you."
 
 // registerNotesTools exposes the Notes knowledge base. Routed with
 // cloudOrLocal like whiteboards: a desktop agent works on the notes the

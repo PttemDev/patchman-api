@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchman-be/internal/jira"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -71,6 +72,7 @@ func (h *JiraConnectionHandler) audit(c *gin.Context, conn *models.JiraConnectio
 		ID: uuid.New().String(), UserID: c.GetString("userID"), DelegatedOwner: delegated,
 		ConnectionID: conn.ID, Action: action, Target: target, ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "jira", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }
 

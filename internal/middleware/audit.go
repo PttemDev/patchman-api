@@ -92,8 +92,26 @@ var routeActionOverride = map[string]string{
 	"schema":          "fetched_schema",
 }
 
+// historyKey is the gin context key a handler sets (via LinkHistory) when it
+// wrote a per-tool history row for this request, so the audit row can point
+// at it exactly instead of being matched by time later.
+const historyKey = "auditHistoryRef"
+
+type historyRef struct{ kind, id string }
+
+// LinkHistory records that this request wrote history row id in the
+// per-tool history table kind (e.g. "db_query", "es"). The audit middleware
+// runs after the handler and stores the pair on the audit row.
+func LinkHistory(c *gin.Context, kind, id string) {
+	if c == nil || kind == "" || id == "" {
+		return
+	}
+	c.Set(historyKey, historyRef{kind, id})
+}
+
 // AuditLog is a gin middleware that records mutating API calls
-// (POST/PUT/PATCH/DELETE) into the audit_logs and activity_feeds tables.
+// (POST/PUT/PATCH/DELETE) into the audit_logs table. (activity_feeds was a
+// poorer copy of the same row and is no longer written.)
 // It runs AFTER the handler, so it can read the HTTP status code and only
 // log successful operations (2xx).
 func AuditLog(db *gorm.DB) gin.HandlerFunc {
@@ -125,6 +143,9 @@ func AuditLog(db *gorm.DB) gin.HandlerFunc {
 		}
 
 		resource, resourceID := parseRoute(c.Request.URL.Path)
+		if resource == "unknown" {
+			resource, resourceID = resourceFromTemplate(c.FullPath(), c.Params, resourceID)
+		}
 
 		// Sub-verb endpoints (POST /db-query/execute, POST /…/test, …)
 		// deserve a more specific action than the generic "created" the
@@ -152,23 +173,52 @@ func AuditLog(db *gorm.DB) gin.HandlerFunc {
 			UserAgent:  c.Request.UserAgent(),
 			CreatedAt:  now,
 		}
-
-		activityFeed := models.ActivityFeed{
-			ID:         uuid.New().String(),
-			UserID:     userID,
-			Action:     action,
-			Resource:   resource,
-			ResourceID: resourceID,
-			Summary:    action + " " + resource,
-			CreatedAt:  now,
+		if v, ok := c.Get(historyKey); ok {
+			if ref, ok := v.(historyRef); ok {
+				auditLog.HistoryKind, auditLog.HistoryID = ref.kind, ref.id
+			}
 		}
 
 		// Fire-and-forget: don't block the response
-		go func() {
-			db.Create(&auditLog)
-			db.Create(&activityFeed)
-		}()
+		go func() { db.Create(&auditLog) }()
 	}
+}
+
+// resourceFromTemplate names the resource of a route the routeResource table
+// does not know, from gin's route template (/api/kafka-connections/:id/test →
+// "kafka_connection"), so no audit row says "unknown". The id is the first
+// path parameter when parseRoute found none.
+func resourceFromTemplate(tpl string, params gin.Params, id string) (string, string) {
+	tpl = strings.TrimPrefix(tpl, "/api/")
+	for _, seg := range strings.Split(tpl, "/") {
+		if seg == "" || seg[0] == ':' || seg[0] == '*' {
+			continue
+		}
+		// resource_id is varchar(36): a longer first param (a project path,
+		// object key, pod name) would make the insert fail and the row vanish.
+		if id == "" && len(params) > 0 && len(params[0].Value) <= 36 {
+			id = params[0].Value
+		}
+		return singular(strings.ReplaceAll(seg, "-", "_")), id
+	}
+	return "api", id
+}
+
+// singular trims a plain English plural ("notes" → "note",
+// "kafka_connections" → "kafka_connection", "branches" → "branch").
+// Short names (fs, ws, es, s3) and words ending in ss/us stay as they are.
+func singular(s string) string {
+	switch {
+	case len(s) <= 3:
+		return s
+	case strings.HasSuffix(s, "ies"):
+		return s[:len(s)-3] + "y"
+	case strings.HasSuffix(s, "ches"), strings.HasSuffix(s, "shes"), strings.HasSuffix(s, "sses"), strings.HasSuffix(s, "xes"):
+		return s[:len(s)-2]
+	case strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") && !strings.HasSuffix(s, "us"):
+		return s[:len(s)-1]
+	}
+	return s
 }
 
 // parseRoute extracts a resource name and optional resource ID from an API path.

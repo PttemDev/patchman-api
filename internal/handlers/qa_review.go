@@ -356,7 +356,7 @@ func reviewDTO(r *models.MRReview) gin.H {
 		"id": r.ID, "workspaceId": r.WorkspaceID, "linkId": r.LinkID, "gitConnectionId": r.GitConnectionID, "provider": r.Provider,
 		"project": r.Project, "iid": r.IID, "headSha": r.HeadSHA, "title": r.Title, "webUrl": r.WebURL, "status": r.Status, "kind": r.Kind, "baseSha": r.BaseSHA,
 		"claimedBy": r.ClaimedBy, "agent": r.Agent, "model": r.Model, "summary": r.Summary, "findings": fs, "counts": counts,
-		"authorUsername": r.AuthorUsername, "reviewerUsernames": reviewers, "postedAt": r.PostedAt, "postedBy": r.PostedBy,
+		"authorUsername": r.AuthorUsername, "reviewerUsernames": reviewers, "postedAt": r.PostedAt, "postedBy": r.PostedBy, "clean": r.Clean,
 		"rules":     rulesOf(r.RulesJSON),
 		"createdAt": r.CreatedAt, "updatedAt": r.UpdatedAt,
 	}
@@ -957,6 +957,15 @@ func (h *QARadarHandler) Discard(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Only the MR's author, its reviewers or the review's owner can discard it"})
 		return
 	}
+	// D3: posted findings are threads on the MR; a discarded row could be
+	// re-claimed at the same commit and lose them (claimReview blanks the
+	// findings), while the threads stay open.
+	for _, f := range reviewFindings(&r) {
+		if f.Status == "posted" {
+			c.JSON(http.StatusConflict, gin.H{"error": "Its findings are already on the MR — resolve or answer their threads instead"})
+			return
+		}
+	}
 	r.Status = "discarded"
 	h.db.Save(&r)
 	if r.Kind == "round" {
@@ -1051,6 +1060,80 @@ func (h *QARadarHandler) Post(c *gin.Context) {
 		recordMREvent(h.db, r.WorkspaceID, r.LinkID, r.IID, r.HeadSHA, "posted", userID, "", gin.H{"posted": posted})
 	}
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"review": reviewDTO(&r), "posted": posted, "failed": failed}})
+}
+
+// Finish — POST /api/qa/reviews/:id/finish {note}: a person closes a review
+// with nothing to fix. Allowed only when no finding is approved (those are
+// posted with Post); undecided findings become rejected. The review counts
+// as done ("posted" + clean) and nothing goes to GitLab / GitHub unless
+// note=true, which leaves one "no issues found" comment on the MR.
+func (h *QARadarHandler) Finish(c *gin.Context) {
+	userID := c.GetString("userID")
+	var in struct {
+		Note bool `json:"note"`
+	}
+	_ = c.ShouldBindJSON(&in)
+	var r models.MRReview
+	if !qaLoad(h.db, c, userID, c.Param("id"), &r, ViewerRole, "Review not found") {
+		return
+	}
+	if r.Status != "draft" {
+		c.JSON(http.StatusConflict, gin.H{"error": "Only a draft review can be finished"})
+		return
+	}
+	fs := reviewFindings(&r)
+	for _, f := range fs {
+		if f.Status == "approved" {
+			c.JSON(http.StatusConflict, gin.H{"error": "Some findings are approved — post them, or reject them to finish with nothing to fix"})
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	defer cancel()
+	lc, ok := h.linkAccess(ctx, c, userID, r.LinkID)
+	if !ok {
+		return
+	}
+	if !canApprove(&r, userID, lc.me) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only the MR's author, its reviewers or the review's owner can finish it"})
+		return
+	}
+	if in.Note {
+		if !lc.ownIdentity(userID) {
+			c.JSON(http.StatusForbidden, gin.H{"error": errNotYourIdentity})
+			return
+		}
+		snap, err := lc.snapshot(ctx, r.IID, false)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
+		if snap.HeadSHA != r.HeadSHA {
+			r.Status = "stale"
+			h.db.Save(&r)
+			c.JSON(http.StatusConflict, gin.H{"error": "The MR has newer commits than this review; review it again"})
+			return
+		}
+		id, _, err := lc.postNote(ctx, r.IID, "**QA review: no issues found**\n\n---\n_PatchMan review, closed by a person_", snap, "", 0)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
+		r.SummaryNoteID = id
+	}
+	for i := range fs {
+		if fs[i].Status == "pending" {
+			fs[i].Status = "rejected"
+		}
+	}
+	setReviewFindings(&r, fs)
+	now := time.Now()
+	r.PostedAt, r.PostedBy, r.Status, r.Clean = &now, userID, "posted", true
+	h.db.Save(&r)
+	invalidateQACaches(userID, r.WorkspaceID)
+	h.audit(userID, &r, r.LinkID, r.IID, r.HeadSHA, "finish", "", "", fmt.Sprintf("clean, note=%t", in.Note))
+	recordMREvent(h.db, r.WorkspaceID, r.LinkID, r.IID, r.HeadSHA, "clean", userID, "", gin.H{"note": in.Note})
+	c.JSON(http.StatusOK, gin.H{"data": reviewDTO(&r)})
 }
 
 // postNote posts one comment: on the diff line when file + line are given

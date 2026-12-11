@@ -94,7 +94,7 @@ func (h *GitOpsHandler) OpenFolder(c *gin.Context) {
 					r.ConnectionID, r.ProjectRef, r.ProjectName = connID, project, project
 					h.db.Model(&models.GitRepo{}).Where("id = ?", r.ID).
 						Updates(map[string]any{"connection_id": connID, "project_ref": project, "project_name": project})
-					auditGit(h.db, userID, connID, "open_folder", true, gin.H{"repoId": r.ID, "linked": true, "relinked": true})
+					auditGit(c, h.db, userID, connID, "open_folder", true, gin.H{"repoId": r.ID, "linked": true, "relinked": true})
 				}
 			}
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"repo": r}})
@@ -128,7 +128,7 @@ func (h *GitOpsHandler) OpenFolder(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "save repo: " + err.Error()})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "open_folder", true, gin.H{"repoId": repo.ID, "linked": repo.ConnectionID != ""})
+	auditGit(c, h.db, userID, repo.ConnectionID, "open_folder", true, gin.H{"repoId": repo.ID, "linked": repo.ConnectionID != ""})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"repo": repo}})
 }
 
@@ -334,6 +334,6 @@ func (h *GitOpsHandler) Link(c *gin.Context) {
 		return
 	}
 	repo.ConnectionID, repo.ProjectRef, repo.ProjectName = conn.ID, in.ProjectRef, name
-	auditGit(h.db, userID, conn.ID, "link_folder", true, gin.H{"repoId": repo.ID, "projectRef": in.ProjectRef})
+	auditGit(c, h.db, userID, conn.ID, "link_folder", true, gin.H{"repoId": repo.ID, "projectRef": in.ProjectRef})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"repo": repo}})
 }

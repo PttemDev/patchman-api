@@ -17,6 +17,11 @@ type AuditLog struct {
 	IPAddress  string    `gorm:"type:varchar(45)" json:"ipAddress"`
 	UserAgent  string    `gorm:"type:varchar(500)" json:"userAgent"`
 	CreatedAt  time.Time `gorm:"index:idx_audit_logs_user_created,priority:2" json:"createdAt"`
+	// HistoryKind/HistoryID point at the per-tool history row this request
+	// wrote (e.g. "db_query" → db_query_history.id), set by
+	// middleware.LinkHistory. Stored for a later exact match; not sent.
+	HistoryKind string `gorm:"type:varchar(30)" json:"-"`
+	HistoryID   string `gorm:"type:varchar(36)" json:"-"`
 }
 
 type ActivityFeed struct {

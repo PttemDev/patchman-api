@@ -246,3 +246,47 @@ func TestBridgeCancelsInflight(t *testing.T) {
 		t.Errorf("a cancelled request gets no answer: %q", out.String())
 	}
 }
+
+func TestLeanRequested(t *testing.T) {
+	cases := []struct {
+		args []string
+		env  string
+		want bool
+	}{
+		{nil, "", false},
+		{[]string{"--lean"}, "", true},
+		{[]string{"--discovery", "/x", "-lean"}, "", true},
+		{[]string{"--lean=true"}, "", true},
+		{nil, "lean", true},
+		{nil, "full", false},
+	}
+	for _, c := range cases {
+		if got := leanRequested(c.args, c.env); got != c.want {
+			t.Errorf("leanRequested(%v, %q) = %v", c.args, c.env, got)
+		}
+	}
+}
+
+// A lean bridge asks for lean tool mode on every message; a plain one never.
+func TestBridgeSendsLeanHeader(t *testing.T) {
+	for _, lean := range []bool{false, true} {
+		var got http.Header
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.Header.Clone()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+		}))
+		var out bytes.Buffer
+		b := &bridge{
+			httpc: srv.Client(),
+			out:   bufio.NewWriter(&out),
+			read:  func() (mcpdisco.Info, error) { return mcpdisco.Info{URL: srv.URL, Token: "tok"}, nil },
+			lean:  lean,
+		}
+		b.handle([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		srv.Close()
+		if (got.Get("X-PatchMan-Tools") == "lean") != lean {
+			t.Errorf("lean=%v: header %q", lean, got.Get("X-PatchMan-Tools"))
+		}
+	}
+}

@@ -300,12 +300,16 @@ func (h *QARadarHandler) RoundContext(c *gin.Context) {
 	round["fullDiff"] = full
 	kept, omitted := budgetFiles(files, red)
 
+	threads, posted := h.agentThreads(ctx, lc, iid)
 	ofs := []gin.H{}
 	for _, o := range open {
 		item := gin.H{"findingId": o.ref(), "severity": o.f.Severity, "file": o.f.File, "line": o.f.Line, "title": o.f.Title, "body": o.f.Body,
 			"raisedAt": o.review.HeadSHA, "posted": o.f.Status == "posted"}
 		if o.f.Verdict != "" {
 			item["previousVerdict"] = o.f.Verdict
+		}
+		if o.f.Status == "posted" {
+			addReplies(item, threads, o.f.NoteID, posted.author, red)
 		}
 		ofs = append(ofs, item)
 	}
@@ -319,7 +323,16 @@ func (h *QARadarHandler) RoundContext(c *gin.Context) {
 		"omittedFiles": omitted,
 		"severities":   strings.Split(reviewSeverityList, ","),
 		"verdicts":     []string{"fixed", "not_fixed", "partly", "obsolete"},
-		"guidance":     roundGuidance,
+		"guidance":     roundGuidance + threadGuidance,
+	}
+	if threads != nil {
+		var since time.Time
+		if last != nil {
+			since = reviewPostedTime(last)
+		}
+		if cs := commentsSince(threads.general, since); len(cs) > 0 {
+			out["comments"] = agentNotes(cs, agentCommentCount, red)
+		}
 	}
 	if note != "" {
 		out["compareNote"] = note
@@ -578,19 +591,12 @@ func (h *QARadarHandler) SubmitRound(c *gin.Context) {
 		if v.VerdictsJSON != "" {
 			_ = json.Unmarshal([]byte(v.VerdictsJSON), &vs)
 		}
-		pos := map[string]int{}
-		for i := range vs {
-			pos[vs[i].FindingID] = i
-		}
-		for _, x := range postedVs {
-			if i, ok := pos[x.FindingID]; ok {
-				vs[i] = x
-			} else {
-				vs = append(vs, x)
-			}
-		}
+		vs = mergeVerdicts(vs, postedVs)
 		b, _ := json.Marshal(vs)
-		v.VerdictsJSON, v.Status = string(b), "submitted"
+		v.VerdictsJSON = string(b)
+		if v.Status != "applied" || unapplied(vs) {
+			v.Status = "submitted"
+		}
 		if v.Summary == "" {
 			v.Summary = summary
 		}

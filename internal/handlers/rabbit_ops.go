@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 	"patchman-be/internal/rabbitquery"
 
@@ -83,6 +84,7 @@ func (h *RabbitOpsHandler) audit(c *gin.Context, conn *models.RabbitConnection, 
 		ID: uuid.New().String(), UserID: c.GetString("userID"), DelegatedOwner: delegated,
 		ConnectionID: conn.ID, Action: action, Target: target, ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "rabbitmq", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }
 

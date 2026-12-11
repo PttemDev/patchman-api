@@ -46,7 +46,7 @@ type qaSubmitIn struct {
 	Findings []qaFindingIn `json:"findings" jsonschema:"real problems only; empty when the MR is fine"`
 }
 
-const qaReviewNote = " Nothing is posted to GitLab/GitHub by these tools: a person approves and posts findings in the CR + QA Hub."
+const qaReviewNote = " Posts nothing to GitLab/GitHub: a person approves findings in the CR + QA Hub."
 
 func registerQAReviewTools(s *mcpsdk.Server, c *caller, allowJira bool) {
 	regCtx(s, "qa_review_queue", "CR + QA Hub review queue: open, non-draft MRs of the linked projects with no AI review at their current head commit — MRs you review first, then your own, then the rest. Each line gives linkId and iid for qa_mr_context."+qaReviewNote,

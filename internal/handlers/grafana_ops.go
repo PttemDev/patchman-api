@@ -14,6 +14,7 @@ import (
 
 	"patchman-be/internal/dbquery"
 	"patchman-be/internal/grafanaquery"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -591,5 +592,6 @@ func (h *GrafanaOpsHandler) audit(c *gin.Context, conn *models.GrafanaConnection
 		ID: uuid.New().String(), UserID: c.GetString("userID"), DelegatedOwner: delegated,
 		ConnectionID: conn.ID, Action: action, Target: target, ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "grafana", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }

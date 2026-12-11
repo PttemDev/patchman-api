@@ -382,7 +382,7 @@ func (h *GitOpsHandler) Clone(c *gin.Context) {
 	// clone or a folder they opened and that matched this connection — opens
 	// that tree instead of cloning a fresh copy every time.
 	if existing := h.findProjectRepo(ctx, userID, connID, in.ProjectRef, in.ProjectName); existing != nil {
-		auditGit(h.db, userID, connID, "clone_reuse", true, gin.H{"repoId": existing.ID})
+		auditGit(c, h.db, userID, connID, "clone_reuse", true, gin.H{"repoId": existing.ID})
 		c.JSON(http.StatusOK, gin.H{"data": gin.H{"repo": existing}})
 		return
 	}
@@ -414,7 +414,7 @@ func (h *GitOpsHandler) Clone(c *gin.Context) {
 		cleanup()
 		if cerr != nil {
 			_ = os.RemoveAll(localPath)
-			auditGit(h.db, userID, connID, "clone", false, gin.H{"repoId": in.RepoID, "error": gitErrMsg(stderr, cerr)})
+			auditGit(c, h.db, userID, connID, "clone", false, gin.H{"repoId": in.RepoID, "error": gitErrMsg(stderr, cerr)})
 			c.JSON(http.StatusBadGateway, gin.H{"error": "clone failed: " + gitErrMsg(stderr, cerr)})
 			return
 		}
@@ -453,7 +453,7 @@ func (h *GitOpsHandler) Clone(c *gin.Context) {
 		return
 	}
 
-	auditGit(h.db, userID, connID, "clone", true, gin.H{"repoId": in.RepoID, "projectRef": in.ProjectRef})
+	auditGit(c, h.db, userID, connID, "clone", true, gin.H{"repoId": in.RepoID, "projectRef": in.ProjectRef})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"repo": repo}})
 }
 
@@ -474,7 +474,7 @@ func (h *GitOpsHandler) ListRepos(c *gin.Context) {
 		repos = []models.GitRepo{}
 	}
 	markMissing(repos)
-	auditGit(h.db, userID, "", "repos_local", true, gin.H{"count": len(repos)})
+	auditGit(c, h.db, userID, "", "repos_local", true, gin.H{"count": len(repos)})
 	c.JSON(http.StatusOK, gin.H{"data": repos})
 }
 
@@ -494,12 +494,12 @@ func (h *GitOpsHandler) Status(c *gin.Context) {
 	out, stderr, err := h.runGit(c.Request.Context(), nil,
 		"-C", repo.LocalPath, "-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch")
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "status", false, gin.H{"repoId": repo.ID})
+		auditGit(c, h.db, userID, repo.ConnectionID, "status", false, gin.H{"repoId": repo.ID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git status: " + gitErrMsg(stderr, err)})
 		return
 	}
 	st := parsePorcelainV2(out)
-	auditGit(h.db, userID, repo.ConnectionID, "status", true, gin.H{"repoId": repo.ID})
+	auditGit(c, h.db, userID, repo.ConnectionID, "status", true, gin.H{"repoId": repo.ID})
 	c.JSON(http.StatusOK, gin.H{"data": st})
 }
 
@@ -659,7 +659,7 @@ func (h *GitOpsHandler) Log(c *gin.Context) {
 
 	out, stderr, err := h.runGit(c.Request.Context(), nil, args...)
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "log", false, gin.H{"repoId": repo.ID})
+		auditGit(c, h.db, userID, repo.ConnectionID, "log", false, gin.H{"repoId": repo.ID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git log: " + gitErrMsg(stderr, err)})
 		return
 	}
@@ -682,7 +682,7 @@ func (h *GitOpsHandler) Log(c *gin.Context) {
 			Title: f[6], Message: f[7],
 		})
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "log", true, gin.H{"repoId": repo.ID, "count": len(commits)})
+	auditGit(c, h.db, userID, repo.ConnectionID, "log", true, gin.H{"repoId": repo.ID, "count": len(commits)})
 	c.JSON(http.StatusOK, gin.H{"data": commits})
 }
 
@@ -702,7 +702,7 @@ func (h *GitOpsHandler) Branches(c *gin.Context) {
 	out, stderr, err := h.runGit(c.Request.Context(), nil,
 		"-C", repo.LocalPath, "for-each-ref", fmtStr, "refs/heads")
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "branches", false, gin.H{"repoId": repo.ID})
+		auditGit(c, h.db, userID, repo.ConnectionID, "branches", false, gin.H{"repoId": repo.ID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git for-each-ref: " + gitErrMsg(stderr, err)})
 		return
 	}
@@ -727,7 +727,7 @@ func (h *GitOpsHandler) Branches(c *gin.Context) {
 		}
 		branches = append(branches, b)
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "branches", true, gin.H{"repoId": repo.ID, "count": len(branches)})
+	auditGit(c, h.db, userID, repo.ConnectionID, "branches", true, gin.H{"repoId": repo.ID, "count": len(branches)})
 	c.JSON(http.StatusOK, gin.H{"data": branches})
 }
 
@@ -776,11 +776,11 @@ func (h *GitOpsHandler) Diff(c *gin.Context) {
 
 	out, stderr, err := h.runGit(c.Request.Context(), nil, args...)
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "diff", false, gin.H{"repoId": repo.ID, "path": path})
+		auditGit(c, h.db, userID, repo.ConnectionID, "diff", false, gin.H{"repoId": repo.ID, "path": path})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git diff: " + gitErrMsg(stderr, err)})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "diff", true, gin.H{"repoId": repo.ID, "path": path})
+	auditGit(c, h.db, userID, repo.ConnectionID, "diff", true, gin.H{"repoId": repo.ID, "path": path})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"path": path, "patch": out}})
 }
 
@@ -865,11 +865,11 @@ func (h *GitOpsHandler) stageOrUnstage(c *gin.Context, unstage bool) {
 	}
 
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, op, false, gin.H{"repoId": repo.ID, "path": in.Path})
+		auditGit(c, h.db, userID, repo.ConnectionID, op, false, gin.H{"repoId": repo.ID, "path": in.Path})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git " + op + ": " + gitErrMsg(stderr, err)})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, op, true, gin.H{"repoId": repo.ID, "path": in.Path})
+	auditGit(c, h.db, userID, repo.ConnectionID, op, true, gin.H{"repoId": repo.ID, "path": in.Path})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true}})
 }
 
@@ -899,7 +899,7 @@ func (h *GitOpsHandler) Commit(c *gin.Context) {
 		args = append(args, "--amend")
 	}
 	if _, stderr, err := h.runGit(ctx, nil, args...); err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "commit", false, gin.H{"repoId": repo.ID})
+		auditGit(c, h.db, userID, repo.ConnectionID, "commit", false, gin.H{"repoId": repo.ID})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git commit: " + gitErrMsg(stderr, err)})
 		return
 	}
@@ -907,7 +907,7 @@ func (h *GitOpsHandler) Commit(c *gin.Context) {
 	if out, _, err := h.runGit(ctx, nil, "-C", repo.LocalPath, "rev-parse", "HEAD"); err == nil {
 		sha = strings.TrimSpace(out)
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "commit", true, gin.H{"repoId": repo.ID, "sha": sha, "amend": in.Amend})
+	auditGit(c, h.db, userID, repo.ConnectionID, "commit", true, gin.H{"repoId": repo.ID, "sha": sha, "amend": in.Amend})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"sha": sha}})
 }
 
@@ -966,11 +966,11 @@ func (h *GitOpsHandler) Push(c *gin.Context) {
 			return
 		}
 		if _, stderr, err := h.runGit(ctx, env, "-C", repo.LocalPath, "push", "origin", "HEAD:refs/heads/"+target); err != nil {
-			auditGit(h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": target})
+			auditGit(c, h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": target})
 			c.JSON(http.StatusBadGateway, gin.H{"error": "git push: " + gitErrMsg(stderr, err)})
 			return
 		}
-		auditGit(h.db, userID, repo.ConnectionID, "push", true, gin.H{"repoId": repo.ID, "mode": mode, "branch": target})
+		auditGit(c, h.db, userID, repo.ConnectionID, "push", true, gin.H{"repoId": repo.ID, "mode": mode, "branch": target})
 		c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": target}})
 
 	default: // branch-mr
@@ -987,7 +987,7 @@ func (h *GitOpsHandler) Push(c *gin.Context) {
 		branch := fmt.Sprintf("patchman/%s-%d", slug, time.Now().Unix())
 
 		if _, stderr, err := h.runGit(ctx, env, "-C", repo.LocalPath, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
-			auditGit(h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch})
+			auditGit(c, h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch})
 			c.JSON(http.StatusBadGateway, gin.H{"error": "git push: " + gitErrMsg(stderr, err)})
 			return
 		}
@@ -1004,11 +1004,11 @@ func (h *GitOpsHandler) Push(c *gin.Context) {
 		if mrErr != nil {
 			// The branch is already on the remote; surface it in the error so the
 			// user can retry the MR without re-pushing.
-			auditGit(h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch, "mrError": mrErr.Error()})
+			auditGit(c, h.db, userID, repo.ConnectionID, "push", false, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch, "mrError": mrErr.Error()})
 			c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("pushed branch %s, but opening the merge request failed: %s", branch, mrErr.Error())})
 			return
 		}
-		auditGit(h.db, userID, repo.ConnectionID, "push", true, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch, "mrUrl": mrURL})
+		auditGit(c, h.db, userID, repo.ConnectionID, "push", true, gin.H{"repoId": repo.ID, "mode": mode, "branch": branch, "mrUrl": mrURL})
 		c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": branch, "mrUrl": mrURL}})
 	}
 }
@@ -1074,15 +1074,15 @@ func (h *GitOpsHandler) Pull(c *gin.Context) {
 		// A merge/rebase that stopped on conflicts is a result, not a failure:
 		// the FE opens the resolver and offers continue / abort.
 		if st := h.opState(ctx, repo.LocalPath); st.Operation != "" {
-			auditGit(h.db, userID, repo.ConnectionID, "pull", true, gin.H{"repoId": repo.ID, "branch": branch, "strategy": strategy, "conflicts": true})
+			auditGit(c, h.db, userID, repo.ConnectionID, "pull", true, gin.H{"repoId": repo.ID, "branch": branch, "strategy": strategy, "conflicts": true})
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": branch, "pulled": false, "conflicts": true, "state": st}})
 			return
 		}
-		auditGit(h.db, userID, repo.ConnectionID, "pull", false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, "pull", false, detail)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git pull: " + gitErrMsg(stderr, err)})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "pull", true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, "pull", true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": branch, "pulled": true}})
 }
 
@@ -1246,7 +1246,7 @@ func (h *GitOpsHandler) LocalFile(c *gin.Context) {
 		}
 		out, stderr, err := h.runGit(c.Request.Context(), nil, "-C", repo.LocalPath, "show", ref+":"+path)
 		if err != nil {
-			auditGit(h.db, userID, repo.ConnectionID, "file", false, gin.H{"repoId": repo.ID, "path": path, "ref": ref})
+			auditGit(c, h.db, userID, repo.ConnectionID, "file", false, gin.H{"repoId": repo.ID, "path": path, "ref": ref})
 			c.JSON(http.StatusBadGateway, gin.H{"error": "git show: " + gitErrMsg(stderr, err)})
 			return
 		}
@@ -1260,7 +1260,7 @@ func (h *GitOpsHandler) LocalFile(c *gin.Context) {
 		}
 		b, err := os.ReadFile(full)
 		if err != nil {
-			auditGit(h.db, userID, repo.ConnectionID, "file", false, gin.H{"repoId": repo.ID, "path": path})
+			auditGit(c, h.db, userID, repo.ConnectionID, "file", false, gin.H{"repoId": repo.ID, "path": path})
 			c.JSON(http.StatusNotFound, gin.H{"error": "read file: " + err.Error()})
 			return
 		}
@@ -1268,7 +1268,7 @@ func (h *GitOpsHandler) LocalFile(c *gin.Context) {
 		sum := sha256.Sum256(b)
 		diskSHA = hex.EncodeToString(sum[:])
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "file", true, gin.H{"repoId": repo.ID, "path": path, "ref": ref})
+	auditGit(c, h.db, userID, repo.ConnectionID, "file", true, gin.H{"repoId": repo.ID, "path": path, "ref": ref})
 	data := gin.H{"path": path, "content": content}
 	if diskSHA != "" {
 		// Hash of the bytes on disk — the editor echoes it back as
@@ -1341,11 +1341,11 @@ func (h *GitOpsHandler) WriteFile(c *gin.Context) {
 		return
 	}
 	if err := os.WriteFile(full, []byte(in.Content), mode); err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "write_file", false, gin.H{"repoId": repo.ID, "path": path})
+		auditGit(c, h.db, userID, repo.ConnectionID, "write_file", false, gin.H{"repoId": repo.ID, "path": path})
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "write file: " + err.Error()})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "write_file", true, gin.H{"repoId": repo.ID, "path": path})
+	auditGit(c, h.db, userID, repo.ConnectionID, "write_file", true, gin.H{"repoId": repo.ID, "path": path})
 	written := sha256.Sum256([]byte(in.Content))
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true, "path": path, "sha256": hex.EncodeToString(written[:])}})
 }

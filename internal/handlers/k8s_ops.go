@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"patchman-be/internal/k8sclient"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -370,5 +371,6 @@ func (h *K8sOpsHandler) audit(c *gin.Context, conn *models.K8sConnection, role, 
 		Namespace: namespace, Kind: kind, Name: name, ErrorText: errText,
 		ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "k8s", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }

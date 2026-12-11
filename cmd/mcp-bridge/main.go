@@ -69,6 +69,10 @@ type bridge struct {
 	clientTitle string
 	project     string
 
+	// lean asks the backend for lean tool mode (a small tool list plus
+	// find_tools / call_tool): --lean or PATCHMAN_MCP_TOOLS=lean.
+	lean bool
+
 	read func() (mcpdisco.Info, error) // discovery-file reader (per-message re-read)
 
 	// Offline handling: alive probes a discovery URL; while the app is down a
@@ -93,6 +97,7 @@ func main() {
 		out:        bufio.NewWriter(os.Stdout),
 		read:       resolveReader(),
 		project:    projectFromDir(),
+		lean:       leanRequested(os.Args[1:], os.Getenv("PATCHMAN_MCP_TOOLS")),
 		alive:      mcpdisco.Alive,
 		watchEvery: 3 * time.Second,
 	}
@@ -124,6 +129,7 @@ func resolveReader() func() (mcpdisco.Info, error) {
 	fs := flag.NewFlagSet("patchman-mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	custom := fs.String("discovery", "", "path to the mcp.json discovery file")
+	_ = fs.Bool("lean", false, "lean tool mode (read by leanRequested)")
 	_ = fs.Parse(os.Args[1:]) // tolerate unknown args passed by the launcher
 
 	path := *custom
@@ -134,6 +140,18 @@ func resolveReader() func() (mcpdisco.Info, error) {
 		return func() (mcpdisco.Info, error) { return mcpdisco.ReadPath(path) }
 	}
 	return mcpdisco.Read
+}
+
+// leanRequested: --lean (or -lean, --lean=true) among the launcher's args, or
+// PATCHMAN_MCP_TOOLS=lean.
+func leanRequested(args []string, env string) bool {
+	for _, a := range args {
+		switch strings.ToLower(a) {
+		case "--lean", "-lean", "--lean=true", "-lean=true":
+			return true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(env), "lean")
 }
 
 func (b *bridge) handle(msg []byte) {
@@ -206,6 +224,9 @@ func (b *bridge) handle(msg []byte) {
 	}
 	if b.project != "" {
 		req.Header.Set("X-PatchMan-Project", b.project)
+	}
+	if b.lean {
+		req.Header.Set("X-PatchMan-Tools", "lean")
 	}
 	if v := b.getProto(); v != "" {
 		// In stateless mode every POST is a fresh temporary session, so echo

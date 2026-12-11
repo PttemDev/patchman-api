@@ -98,6 +98,12 @@ func JWTAuth(secret string, ttl time.Duration) gin.HandlerFunc {
 		// before sessions existed carry no sid and pass; they get one on
 		// their next sliding refresh.
 		sid, _ := claims["sid"].(string)
+		// In-process requests (MCP tools calling the handlers) carry a
+		// short-lived token minted per call with no sid. They are not a
+		// device — the MCP token governs them — and the response never
+		// reaches a client, so upgrading or refreshing would open one
+		// nameless device session (192.0.2.1) per tool call.
+		inProc := isInProcess(c)
 		if sessions.Default != nil {
 			var iat time.Time
 			if t, err := claims.GetIssuedAt(); err == nil && t != nil {
@@ -108,7 +114,7 @@ func JWTAuth(secret string, ttl time.Duration) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-			if sid == "" {
+			if sid == "" && !inProc {
 				// Upgrade a pre-session token on first use so this device
 				// shows up in the device list and can be revoked by itself.
 				if fresh, err := MintForRequest(c, secret, userID, "", ttl); err == nil {
@@ -117,7 +123,7 @@ func JWTAuth(secret string, ttl time.Duration) gin.HandlerFunc {
 			}
 		}
 
-		if sid != "" || sessions.Default == nil {
+		if !inProc && (sid != "" || sessions.Default == nil) {
 			maybeRefresh(c, claims, secret, userID, sid, ttl)
 		}
 

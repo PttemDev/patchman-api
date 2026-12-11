@@ -35,3 +35,29 @@ func TestCompactQueueKindsAndTeamGuide(t *testing.T) {
 		t.Fatalf("team guide missing or after the fence:\n%s", m)
 	}
 }
+
+// Replies and comments reach the agent, inside the untrusted fence.
+func TestCompactContextsCarryReplies(t *testing.T) {
+	v := compactVerifyContext(`{"data":{"link":{"project":"g/r"},"mr":{"iid":4,"title":"t","headSha":"bbbbbbbbbb"},"fromSha":"aaaaaaaaaa",
+"findings":[{"id":"f1","severity":"major","file":"a.go","line":2,"title":"secret","body":"x","authorReplied":true,"replies":[{"by":"bo","at":"2026-12-07T11:00:00Z","body":"IBAN is the\ncollection account"}]}],
+"comments":[{"by":"bo","at":"2026-12-07T12:00:00Z","body":"DAG updated in airflow"}],"files":[],"guidance":"g"}}`)
+	for _, want := range []string{"replies on findingId=f1 — the MR author answered last", "@bo 2026-12-07 11:00: IBAN is the collection account", "other comments on the MR", "DAG updated in airflow"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("verify: missing %q in:\n%s", want, v)
+		}
+	}
+	if strings.Index(v, "IBAN is the") < strings.Index(v, "BEGIN UNTRUSTED") {
+		t.Fatalf("verify: replies outside the untrusted block:\n%s", v)
+	}
+	r := compactRoundContext(`{"data":{"link":{"project":"g/r"},"mr":{"iid":1,"title":"t","headSha":"h2aaaaaaaa"},"round":{"headSha":"h2aaaaaaaa","sinceSha":"h1bbbbbbbb"},
+"open":[{"findingId":"r1/2","severity":"major","title":"no timeout","body":"add one","raisedAt":"h1bbbbbbbb","posted":true,"replies":[{"by":"bo","at":"2026-12-07T11:00:00Z","body":"done elsewhere"}]}],
+"comments":[{"by":"bo","at":"2026-12-07T12:00:00Z","body":"see airflow-dags"}],"files":[],"guidance":"g"}}`, true)
+	for _, want := range []string{"replies on findingId=r1/2:", "done elsewhere", "see airflow-dags"} {
+		if !strings.Contains(r, want) {
+			t.Fatalf("round: missing %q in:\n%s", want, r)
+		}
+	}
+	if strings.Index(r, "done elsewhere") < strings.Index(r, untrustedBegin) {
+		t.Fatalf("round: replies outside the untrusted block:\n%s", r)
+	}
+}

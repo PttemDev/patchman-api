@@ -119,3 +119,21 @@ func (h *AuditHandler) ListActivityFeed(c *gin.Context) {
 		},
 	})
 }
+
+// ListAuditFacets returns the distinct actions and resources in the caller's
+// own audit rows, for the panel's type filters. Lists are [] when empty.
+func (h *AuditHandler) ListAuditFacets(c *gin.Context) {
+	userID := c.GetString("userID")
+	actions := []string{}
+	resources := []string{}
+	base := h.db.Model(&models.AuditLog{}).Where("user_id = ?", userID)
+	if err := base.Session(&gorm.Session{}).Distinct().Order("action").Pluck("action", &actions).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch audit facets"})
+		return
+	}
+	if err := base.Session(&gorm.Session{}).Distinct().Order("resource").Pluck("resource", &resources).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch audit facets"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"actions": actions, "resources": resources}})
+}

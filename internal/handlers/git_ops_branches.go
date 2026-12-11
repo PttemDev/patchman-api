@@ -174,15 +174,15 @@ func (h *GitOpsHandler) finishHistoryOp(c *gin.Context, repo *models.GitRepo, op
 	if err != nil {
 		if st.Operation != "" && len(st.Conflicted) > 0 {
 			detail["conflicts"] = len(st.Conflicted)
-			auditGit(h.db, userID, repo.ConnectionID, op, true, detail)
+			auditGit(c, h.db, userID, repo.ConnectionID, op, true, detail)
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": false, "conflicts": true, "state": st}})
 			return
 		}
-		auditGit(h.db, userID, repo.ConnectionID, op, false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, op, false, detail)
 		c.JSON(http.StatusConflict, gin.H{"error": "git " + op + ": " + gitErrMsg(stderr, err), "state": st})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, op, true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, op, true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true, "state": st}})
 }
 
@@ -306,11 +306,11 @@ func (h *GitOpsHandler) Fetch(c *gin.Context) {
 	defer cleanup()
 	userID := c.GetString("userID")
 	if _, stderr, err := h.runGit(c.Request.Context(), env, args...); err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "fetch", false, gin.H{"repoId": repo.ID, "remote": in.Remote})
+		auditGit(c, h.db, userID, repo.ConnectionID, "fetch", false, gin.H{"repoId": repo.ID, "remote": in.Remote})
 		c.JSON(http.StatusBadGateway, gin.H{"error": "git fetch: " + gitErrMsg(stderr, err)})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "fetch", true, gin.H{"repoId": repo.ID, "remote": in.Remote})
+	auditGit(c, h.db, userID, repo.ConnectionID, "fetch", true, gin.H{"repoId": repo.ID, "remote": in.Remote})
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true}})
 }
 
@@ -390,7 +390,7 @@ func (h *GitOpsHandler) Checkout(c *gin.Context) {
 		if stashed {
 			_, _, _ = h.runGit(ctx, env, "-C", dir, "stash", "pop", "--index")
 		}
-		auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "checkout", false, detail)
+		auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "checkout", false, detail)
 		// 409 + dirty hint: the FE offers Smart Checkout.
 		c.JSON(http.StatusConflict, gin.H{"error": "git switch: " + gitErrMsg(stderr, err),
 			"localChanges": strings.Contains(stderr, "would be overwritten")})
@@ -401,13 +401,13 @@ func (h *GitOpsHandler) Checkout(c *gin.Context) {
 			// The switch happened; re-applying conflicted. The stash is kept
 			// and the conflicts are in the tree for the resolver.
 			detail["stashPopConflict"] = true
-			auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "checkout", true, detail)
+			auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "checkout", true, detail)
 			c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true, "stashConflict": true, "message": gitErrMsg(pst, perr),
 				"state": h.opState(ctx, dir)}})
 			return
 		}
 	}
-	auditGit(h.db, c.GetString("userID"), repo.ConnectionID, "checkout", true, detail)
+	auditGit(c, h.db, c.GetString("userID"), repo.ConnectionID, "checkout", true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true, "state": h.opState(ctx, dir)}})
 }
 
@@ -477,12 +477,12 @@ func (h *GitOpsHandler) branchOp(c *gin.Context, op string) {
 	userID := c.GetString("userID")
 	detail := gin.H{"repoId": repo.ID, "name": in.Name, "newName": in.NewName}
 	if _, stderr, err := h.runGit(ctx, nil, args...); err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, op, false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, op, false, detail)
 		c.JSON(http.StatusConflict, gin.H{"error": "git branch: " + gitErrMsg(stderr, err),
 			"notMerged": strings.Contains(stderr, "not fully merged")})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, op, true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, op, true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true}})
 }
 
@@ -493,6 +493,9 @@ type gitMergeInput struct {
 	Ref         string `json:"ref"`
 	// Mode: "" (ff when possible) | no-ff | ff-only | squash
 	Mode string `json:"mode"`
+	// Message (optional) for the merge commit; kept through a conflict
+	// (git writes it to MERGE_MSG, which --continue uses).
+	Message string `json:"message"`
 }
 
 // Merge — POST /git/repos/:repoId/merge {ref, mode}: merge ref into current.
@@ -518,6 +521,13 @@ func (h *GitOpsHandler) Merge(c *gin.Context) {
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "mode must be no-ff, ff-only or squash"})
 		return
+	}
+	if msg := strings.TrimSpace(in.Message); msg != "" {
+		if len(msg) > 2000 || strings.ContainsRune(msg, 0) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "message must be at most 2000 characters"})
+			return
+		}
+		args = append(args, "-m", msg)
 	}
 	args = append(args, strings.TrimSpace(in.Ref))
 	env, cleanup, ok := h.withAuth(c, repo, in.AccessToken)
@@ -727,11 +737,11 @@ func (h *GitOpsHandler) remoteOp(c *gin.Context, op string) {
 	detail := gin.H{"repoId": repo.ID, "name": in.Name, "newName": in.NewName, "url": redactURL(in.URL)}
 	for _, a := range cmds {
 		if _, stderr, err := h.runGit(ctx, nil, append([]string{"-C", dir}, a...)...); err != nil {
-			auditGit(h.db, userID, repo.ConnectionID, op, false, detail)
+			auditGit(c, h.db, userID, repo.ConnectionID, op, false, detail)
 			c.JSON(http.StatusConflict, gin.H{"error": "git remote: " + gitErrMsg(stderr, err)})
 			return
 		}
 	}
-	auditGit(h.db, userID, repo.ConnectionID, op, true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, op, true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true}})
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 	"patchman-be/internal/redisquery"
 
@@ -264,5 +265,6 @@ func (h *RedisOpsHandler) audit(c *gin.Context, conn *models.RedisConnection, ro
 		ConnectionID: conn.ID, Action: action, Key: key, DetailJSON: detailJSON,
 		ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "redis", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }

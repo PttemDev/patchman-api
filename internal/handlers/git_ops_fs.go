@@ -255,7 +255,7 @@ func (h *GitOpsHandler) FsOp(c *gin.Context) {
 	userID := c.GetString("userID")
 	detail := gin.H{"repoId": repo.ID, "op": in.Op, "path": in.Path, "newPath": in.NewPath}
 	fail := func(code int, msg string) {
-		auditGit(h.db, userID, repo.ConnectionID, "fs_"+in.Op, false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, "fs_"+in.Op, false, detail)
 		c.JSON(code, gin.H{"error": msg})
 	}
 	switch in.Op {
@@ -355,6 +355,6 @@ func (h *GitOpsHandler) FsOp(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "op must be create, mkdir, rename, delete or rollback"})
 		return
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "fs_"+in.Op, true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, "fs_"+in.Op, true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"ok": true}})
 }

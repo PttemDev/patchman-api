@@ -42,6 +42,8 @@ func fakeGitHub(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`[{"id":12,"name":"web","full_name":"acme/web","default_branch":"master","clone_url":"https://github.com/acme/web.git","private":false}]`))
 		case p == "/repositories/11" || p == "/repos/acme/api":
 			_, _ = w.Write([]byte(`{"full_name":"acme/api","default_branch":"main"}`))
+		case p == "/repos/acme/api/branches/release/v1":
+			_, _ = w.Write([]byte(`{"name":"release/v1","protected":true}`))
 		case p == "/repos/acme/api/branches":
 			_, _ = w.Write([]byte(`[{"name":"feature","commit":{"sha":"f1"}},{"name":"main","commit":{"sha":"m1"}}]`))
 		case p == "/repos/acme/api/commits":

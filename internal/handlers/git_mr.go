@@ -388,13 +388,25 @@ func (h *GitRemoteHandler) MRDiscussions(c *gin.Context) {
 		h.ghMRDiscussions(c, userID, conn, token, project, iid)
 		return
 	}
-	var raw []struct {
+	type glDiscussion struct {
 		ID    string   `json:"id"`
 		Notes []glNote `json:"notes"`
 	}
+	// Every page: an MR with many pushes has more than 100 discussions
+	// (each system note is one), and the newest would be cut off.
+	raw := []glDiscussion{}
 	q := url.Values{"per_page": {"100"}}
-	if _, ok := h.getJSON(c, token, mrPath(project, iid)+"/discussions", q, &raw); !ok {
-		return
+	for page := 1; page <= threadMaxPages; page++ {
+		q.Set("page", strconv.Itoa(page))
+		var chunk []glDiscussion
+		hdr, ok := h.getJSON(c, token, mrPath(project, iid)+"/discussions", q, &chunk)
+		if !ok {
+			return
+		}
+		raw = append(raw, chunk...)
+		if !morePages(hdr, len(chunk)) {
+			break
+		}
 	}
 	// ?system=1 also returns system notes ("added 1 commit", "approved"),
 	// flagged system:true, for the activity timeline. Off by default so MCP

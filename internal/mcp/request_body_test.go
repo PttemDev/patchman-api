@@ -135,3 +135,25 @@ func TestNormalizeAllowsImportedFilePlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// update_environment sends set/remove as they are, so the server edits one
+// variable by key instead of replacing the list.
+func TestUpdateEnvironmentSetRemove(t *testing.T) {
+	cs := connect(t, echoEngine())
+	e := decode(t, call(t, cs, "update_environment", map[string]any{
+		"id":     "e1",
+		"set":    []any{map[string]any{"key": "host", "value": "api.test"}, map[string]any{"key": "pwd", "enabled": false}},
+		"remove": []string{"old"},
+	}))
+	if e.Method != "PUT" || e.Path != "/api/environments/e1" {
+		t.Fatalf("route: %s %s", e.Method, e.Path)
+	}
+	for _, want := range []string{`"set":[{"key":"host","value":"api.test"},{"key":"pwd","enabled":false}]`, `"remove":["old"]`} {
+		if !strings.Contains(e.Body, want) {
+			t.Errorf("body %s lacks %s", e.Body, want)
+		}
+	}
+	if strings.Contains(e.Body, `"variables"`) {
+		t.Errorf("an edit by key must not send variables: %s", e.Body)
+	}
+}

@@ -192,6 +192,21 @@ func (s *Store) CheckToken(userID, sid string, issuedAt time.Time) error {
 	return s.ValidateLegacy(userID, issuedAt)
 }
 
+// inProcessIP is the RemoteAddr of a request the BE dispatches to itself
+// (httptest.NewRequest's default; RFC 5737 TEST-NET-1, never a real client).
+const inProcessIP = "192.0.2.1"
+
+// PurgeInProcess deletes the device sessions in-process MCP tool calls opened
+// before JWTAuth stopped upgrading them: one per call, no user agent, no
+// client version, never used again (last_seen_at = created_at). No client
+// ever held their sid, so deleting them signs nobody out. Idempotent; a
+// no-op once clean.
+func PurgeInProcess(db *gorm.DB) (int64, error) {
+	res := db.Where("ip_address = ? AND COALESCE(user_agent, '') = '' AND COALESCE(client_version, '') = '' AND last_seen_at = created_at", inProcessIP).
+		Delete(&models.UserSession{})
+	return res.RowsAffected, res.Error
+}
+
 func trim(s string, n int) string {
 	if len(s) > n {
 		return s[:n]

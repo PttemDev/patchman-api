@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchman-be/internal/apm"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 	"patchman-be/internal/services"
 
@@ -615,5 +616,6 @@ func (h *ObservabilityConnectionHandler) audit(c *gin.Context, conn *models.Obse
 		ID: uuid.New().String(), UserID: c.GetString("userID"), DelegatedOwner: delegated,
 		ConnectionID: conn.ID, Action: action, Target: target, ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "observability", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }

@@ -697,10 +697,17 @@ const openAPISpecJSON = `{
         "responses": { "200": { "description": "Array of audit log entries" } }
       }
     },
+    "/audit-logs/facets": {
+      "get": {
+        "tags": ["Audit"],
+        "summary": "Distinct actions and resources in your audit logs (for filters)",
+        "responses": { "200": { "description": "{actions: [], resources: []}" } }
+      }
+    },
     "/activity-feed": {
       "get": {
         "tags": ["Audit"],
-        "summary": "List activity feed",
+        "summary": "List activity feed (deprecated: no longer written; use /audit-logs)",
         "responses": { "200": { "description": "Array of activity entries" } }
       }
     },

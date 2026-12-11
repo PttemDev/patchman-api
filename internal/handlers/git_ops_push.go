@@ -255,7 +255,7 @@ func (h *GitOpsHandler) pushTo(c *gin.Context, force bool) {
 	detail := gin.H{"repoId": repo.ID, "remote": in.Remote, "branch": in.TargetBranch, "force": force, "tags": in.Tags}
 	out, stderr, err := h.runGit(ctx, env, args...)
 	if err != nil {
-		auditGit(h.db, userID, repo.ConnectionID, "push", false, detail)
+		auditGit(c, h.db, userID, repo.ConnectionID, "push", false, detail)
 		msg := gitErrMsg(stderr, err)
 		rejected := strings.Contains(out+stderr, "[rejected]") || strings.Contains(out+stderr, "non-fast-forward") || strings.Contains(out+stderr, "stale info")
 		c.JSON(http.StatusConflict, gin.H{"error": "git push: " + msg, "rejected": rejected})
@@ -280,6 +280,6 @@ func (h *GitOpsHandler) pushTo(c *gin.Context, force bool) {
 			resp["mrUrl"] = mrURL
 		}
 	}
-	auditGit(h.db, userID, repo.ConnectionID, "push", true, detail)
+	auditGit(c, h.db, userID, repo.ConnectionID, "push", true, detail)
 	c.JSON(http.StatusOK, gin.H{"data": resp})
 }

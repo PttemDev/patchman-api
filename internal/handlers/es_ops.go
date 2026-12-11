@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchman-be/internal/esquery"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -206,6 +207,7 @@ func (h *ESOpsHandler) audit(c *gin.Context, conn *models.ESConnection, role, ac
 		ConnectionID: conn.ID, Action: action, Method: method, Path: path,
 		ErrorText: errText, ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "es", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }
 

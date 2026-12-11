@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 	"patchman-be/internal/services"
 
@@ -614,7 +615,7 @@ func (h *GitConnectionHandler) grantRole(connID, userID string) string {
 // audit middleware can't cover on its own (GET reveal/test) and reused by the
 // remote-read handler.
 func (h *GitConnectionHandler) audit(userID, connID, op string, ok bool, detail any) {
-	auditGit(h.db, userID, connID, op, ok, detail)
+	auditGit(nil, h.db, userID, connID, op, ok, detail) // GET paths: no audit row to link
 }
 
 // probeGitLabPAT verifies a personal access token against a GitLab instance by
@@ -647,7 +648,7 @@ func (h *GitConnectionHandler) probeGitLabPAT(baseURL, token string) (string, er
 // auditGit writes a best-effort GitActivityHistory row (fire-and-forget). It is
 // the single audit sink for the Git tool — the connection handler, the
 // remote-read handler, and (Wave 2) the local-ops handler all funnel through it.
-func auditGit(db *gorm.DB, userID, connID, op string, ok bool, detail any) {
+func auditGit(c *gin.Context, db *gorm.DB, userID, connID, op string, ok bool, detail any) {
 	b, _ := json.Marshal(detail)
 	row := models.GitActivityHistory{
 		ID:           uuid.New().String(),
@@ -658,6 +659,7 @@ func auditGit(db *gorm.DB, userID, connID, op string, ok bool, detail any) {
 		OK:           ok,
 		CreatedAt:    time.Now(),
 	}
+	middleware.LinkHistory(c, "git", row.ID)
 	go func() { _ = db.Create(&row).Error }()
 }
 

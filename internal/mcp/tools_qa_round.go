@@ -231,17 +231,20 @@ func compactRoundContext(body string, allowJira bool) string {
 				FullDiff bool   `json:"fullDiff"`
 			} `json:"round"`
 			Open []struct {
-				ID       string `json:"findingId"`
-				Severity string `json:"severity"`
-				File     string `json:"file"`
-				Line     int    `json:"line"`
-				Title    string `json:"title"`
-				Body     string `json:"body"`
-				RaisedAt string `json:"raisedAt"`
-				Posted   bool   `json:"posted"`
-				Previous string `json:"previousVerdict"`
+				ID       string   `json:"findingId"`
+				Severity string   `json:"severity"`
+				File     string   `json:"file"`
+				Line     int      `json:"line"`
+				Title    string   `json:"title"`
+				Body     string   `json:"body"`
+				RaisedAt string   `json:"raisedAt"`
+				Posted   bool     `json:"posted"`
+				Previous string   `json:"previousVerdict"`
+				Replies  []qaNote `json:"replies"`
+				Answered bool     `json:"authorReplied"`
 			} `json:"open"`
-			CompareNote string `json:"compareNote"`
+			Comments    []qaNote `json:"comments"`
+			CompareNote string   `json:"compareNote"`
 			Claim       *struct {
 				Claimed bool   `json:"claimed"`
 				RoundID string `json:"roundId"`
@@ -292,6 +295,11 @@ func compactRoundContext(body string, allowJira bool) string {
 			}
 		}
 	}
+	reps := make([]qaFindingReplies, 0, len(d.Open))
+	for _, f := range d.Open {
+		reps = append(reps, qaFindingReplies{ID: f.ID, Replies: f.Replies, AuthorReplied: f.Answered})
+	}
+	writeReplies(&open, reps, d.Comments)
 	rest := compactMRContext(body, allowJira)
 	if i := strings.Index(rest, untrustedBegin); i >= 0 {
 		rest = rest[:i+len(untrustedBegin)] + open.String() + rest[i+len(untrustedBegin):]

@@ -276,6 +276,12 @@ func main() {
 	} else {
 		// Revocable device sessions (DESKTOP_SECURITY_RFC L8).
 		sessions.Default = sessions.New(db, cfg.SessionIdleTTL)
+		// Nameless 192.0.2.1 rows MCP tool calls used to open (one per call).
+		if n, err := sessions.PurgeInProcess(db); err != nil {
+			log.Printf("[sessions] purge in-process device sessions failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[sessions] purged %d in-process device sessions", n)
+		}
 	}
 	sessionH := handlers.NewSessionHandler(db)
 
@@ -670,6 +676,7 @@ func main() {
 	// Audit & Activity
 	auditHandler := handlers.NewAuditHandler(db)
 	api.GET("/audit-logs", auditHandler.ListAuditLogs)
+	api.GET("/audit-logs/facets", auditHandler.ListAuditFacets)
 	api.GET("/activity-feed", auditHandler.ListActivityFeed)
 
 	// Collection Runner
@@ -1268,6 +1275,7 @@ func main() {
 			// Remote reads (GitLab REST v4 as the caller; pin remote on the FE)
 			gitGroup.GET("/connections/:id/repos", gitRemoteH.Repos)
 			gitGroup.GET("/connections/:id/branches", gitRemoteH.Branches)
+			gitGroup.GET("/connections/:id/branch_access", gitRemoteH.BranchAccess)
 			gitGroup.GET("/connections/:id/commits", gitRemoteH.Commits)
 			gitGroup.GET("/connections/:id/commit", gitRemoteH.Commit)
 			gitGroup.GET("/connections/:id/tree", gitRemoteH.Tree)
@@ -1393,8 +1401,10 @@ func main() {
 			api.GET("/qa/reviews/:id", qaRadarH.GetReview)
 			api.POST("/qa/reviews/:id/submit", qaRadarH.Submit)
 			api.PATCH("/qa/reviews/:id/findings/:fid", qaRadarH.Decide)
+			api.POST("/qa/reviews/:id/findings/:fid/thread", qaRadarH.FindingThread)
 			api.POST("/qa/reviews/:id/discard", qaRadarH.Discard)
 			api.POST("/qa/reviews/:id/post", qaRadarH.Post)
+			api.POST("/qa/reviews/:id/finish", qaRadarH.Finish)
 			api.GET("/qa/verify-context", qaRadarH.VerifyContext)
 			api.GET("/qa/round-context", qaRadarH.RoundContext)
 			api.GET("/qa/rules/effective", qaRadarH.EffectiveRules)
@@ -1402,8 +1412,10 @@ func main() {
 			api.GET("/qa/mr-timeline", qaRadarH.MRTimeline)
 			api.GET("/qa/links/lookup", qaRadarH.LinkLookup)
 			api.GET("/qa/verifications", qaRadarH.ListVerifications)
+			api.GET("/qa/threads", qaRadarH.Threads)
 			api.POST("/qa/verifications/:id/submit", qaRadarH.SubmitVerification)
 			api.POST("/qa/verifications/:id/apply", qaRadarH.ApplyVerification)
+			api.POST("/qa/verifications/:id/rerun", qaRadarH.RerunVerification)
 			api.GET("/qa/mr-tests", qaRadarH.MRTests)
 			api.POST("/qa/mr-tests/run", qaRadarH.RunMRTests)
 			api.POST("/qa/mr-tests/post", qaRadarH.PostMRTestResults)
@@ -1484,7 +1496,8 @@ func main() {
 		agent, _ := req.Context().Value(mcpAgentCtxKey{}).(string)
 		project, _ := req.Context().Value(mcpProjectCtxKey{}).(string)
 		isInit, _ := req.Context().Value(mcpInitCtxKey{}).(bool)
-		return patchmcp.BuildServerFor(r, cfg.JWTSecret, userID, mcpscope.Parse(scopes), agent, project, isInit)
+		lean := patchmcp.IsLeanMode(req.URL.Query().Get("tools")) || patchmcp.IsLeanMode(req.Header.Get(patchmcp.ToolsModeHeader))
+		return patchmcp.BuildServerWith(r, cfg.JWTSecret, userID, mcpscope.Parse(scopes), agent, project, isInit, lean)
 	}
 	mcpStream := mcpsdk.NewStreamableHTTPHandler(mcpServerFor, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	// The same endpoint answering as an SSE stream (X-PatchMan-Stream: 1, sent

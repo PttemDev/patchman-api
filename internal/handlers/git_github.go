@@ -241,6 +241,27 @@ func (h *GitRemoteHandler) ghRepos(c *gin.Context, userID string, conn *models.G
 	c.JSON(http.StatusOK, gin.H{"data": out})
 }
 
+// ghBranchAccess: GitHub says only whether a branch is protected (who may
+// push past the rules needs admin rights to read), so canPush is null.
+func (h *GitRemoteHandler) ghBranchAccess(c *gin.Context, userID string, conn *models.GitConnection, token, project, branch string) {
+	info, ok := h.ghRepo(c, conn, token, project)
+	if !ok {
+		return
+	}
+	seg := strings.Split(branch, "/")
+	for i := range seg {
+		seg[i] = url.PathEscape(seg[i])
+	}
+	var raw struct {
+		Protected bool `json:"protected"`
+	}
+	if _, ok := h.ghJSON(c, conn, token, ghRepoPath(info)+"/branches/"+strings.Join(seg, "/"), nil, &raw); !ok {
+		return
+	}
+	h.conns.audit(userID, conn.ID, "branch_access", true, gin.H{"project": project, "branch": branch})
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": branch, "protected": raw.Protected, "canPush": nil}})
+}
+
 func (h *GitRemoteHandler) ghBranches(c *gin.Context, userID string, conn *models.GitConnection, token, project string) {
 	info, ok := h.ghRepo(c, conn, token, project)
 	if !ok {

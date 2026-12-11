@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"patchman-be/internal/kafkaquery"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -307,6 +308,7 @@ func (h *KafkaAdminHandler) audit(c *gin.Context, connID, action, topic string, 
 		Action: action, Topic: topic, DetailJSON: detailJSON, ErrorText: errText,
 		ExecutedAt: time.Now(),
 	}
+	middleware.LinkHistory(c, "kafka", row.ID)
 	go func() { _ = h.db.Create(&row).Error }()
 }
 

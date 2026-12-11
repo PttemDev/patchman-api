@@ -312,6 +312,41 @@ func (h *GitRemoteHandler) Branches(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": out})
 }
 
+// BranchAccess says whether a branch is protected and whether this
+// connection's user may push to it — asked before "Resolve conflicts" merges
+// an MR's source into its target locally (the person then pushes the target).
+// GitLab answers can_push for the token's user; GitHub only says protected,
+// so canPush stays null there. GET .../branch_access?project=&branch=
+func (h *GitRemoteHandler) BranchAccess(c *gin.Context) {
+	userID, conn, token, ok := h.auth(c)
+	if !ok {
+		return
+	}
+	project, ok := requireProject(c)
+	if !ok {
+		return
+	}
+	branch := strings.TrimSpace(c.Query("branch"))
+	if branch == "" || !safeArg(branch) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "branch is required"})
+		return
+	}
+	if isGitHub(conn) {
+		h.ghBranchAccess(c, userID, conn, token, project, branch)
+		return
+	}
+	var raw struct {
+		Name      string `json:"name"`
+		Protected bool   `json:"protected"`
+		CanPush   *bool  `json:"can_push"`
+	}
+	if _, ok := h.getJSON(c, token, projectPath(project)+"/repository/branches/"+url.PathEscape(branch), nil, &raw); !ok {
+		return
+	}
+	h.conns.audit(userID, conn.ID, "branch_access", true, gin.H{"project": project, "branch": branch})
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"branch": branch, "protected": raw.Protected, "canPush": raw.CanPush}})
+}
+
 // Commits pages a project's commit list (parents included for the DAG).
 // GET .../commits?project=&ref=&page=
 func (h *GitRemoteHandler) Commits(c *gin.Context) {

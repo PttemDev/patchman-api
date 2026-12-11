@@ -1,14 +1,15 @@
 package handlers
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"patchman-be/internal/dbquery"
+	"patchman-be/internal/middleware"
 	"patchman-be/internal/models"
 
 	"github.com/gin-gonic/gin"
@@ -170,7 +171,7 @@ func (h *DBQueryExecuteHandler) Execute(c *gin.Context) {
 	start := time.Now()
 	sess, err := h.registry.Session(ctx, *conn)
 	if err != nil {
-		h.recordHistory(userID, role, conn, input.Query, 0, 0, false, err.Error())
+		h.recordHistory(c, userID, role, conn, input.Query, 0, 0, false, err.Error())
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
@@ -204,7 +205,7 @@ func (h *DBQueryExecuteHandler) Execute(c *gin.Context) {
 		outcome, err := runner.ExecuteScript(ctx, input.Query, execOpts)
 		if err != nil {
 			ms := int(time.Since(start).Milliseconds())
-			h.recordHistory(userID, role, conn, input.Query, 0, ms, false, err.Error())
+			h.recordHistory(c, userID, role, conn, input.Query, 0, ms, false, err.Error())
 			msg := err.Error()
 			if outcome != nil && len(outcome.Output) > 0 {
 				msg += "\n\nOutput before the error:\n" + strings.Join(lastLines(outcome.Output, 20), "\n")
@@ -230,7 +231,7 @@ func (h *DBQueryExecuteHandler) Execute(c *gin.Context) {
 		}
 		if err != nil {
 			ms := int(time.Since(start).Milliseconds())
-			h.recordHistory(userID, role, conn, input.Query, totalRows, ms, false, err.Error())
+			h.recordHistory(c, userID, role, conn, input.Query, totalRows, ms, false, err.Error())
 			var confirm *dbquery.CostConfirmError
 			var over *dbquery.CostLimitError
 			switch {
@@ -256,7 +257,7 @@ func (h *DBQueryExecuteHandler) Execute(c *gin.Context) {
 			if err != nil {
 				_ = cur.Close()
 				ms := int(time.Since(start).Milliseconds())
-				h.recordHistory(userID, role, conn, input.Query, totalRows+len(rows), ms, truncated, err.Error())
+				h.recordHistory(c, userID, role, conn, input.Query, totalRows+len(rows), ms, truncated, err.Error())
 				c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 				return
 			}
@@ -300,7 +301,7 @@ func (h *DBQueryExecuteHandler) Execute(c *gin.Context) {
 	for i := range results {
 		results[i].ExecMs = ms / max(1, len(results))
 	}
-	h.recordHistory(userID, role, conn, input.Query, totalRows, ms, anyTruncated(results), "")
+	h.recordHistory(c, userID, role, conn, input.Query, totalRows, ms, anyTruncated(results), "")
 
 	// Backwards-compat: single-statement responses keep the flat shape.
 	if len(results) == 1 {
@@ -323,7 +324,12 @@ func anyTruncated(rs []dbExecuteOutput) bool {
 	return false
 }
 
-func max(a, b int) int { if a > b { return a }; return b }
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
 
 func (h *DBQueryExecuteHandler) Cancel(c *gin.Context) {
 	var input struct {
@@ -356,7 +362,7 @@ func (h *DBQueryExecuteHandler) unregisterCancel(id string) {
 	h.mu.Unlock()
 }
 
-func (h *DBQueryExecuteHandler) recordHistory(userID, role string, conn *models.DBConnection, query string, rowCount, execMs int, truncated bool, errText string) {
+func (h *DBQueryExecuteHandler) recordHistory(c *gin.Context, userID, role string, conn *models.DBConnection, query string, rowCount, execMs int, truncated bool, errText string) {
 	excerpt := query
 	if len(excerpt) > 2048 {
 		excerpt = excerpt[:2048]
@@ -382,9 +388,9 @@ func (h *DBQueryExecuteHandler) recordHistory(userID, role string, conn *models.
 	}
 	// Fire-and-forget: a failed history insert shouldn't ever break
 	// the user's actual query path.
+	middleware.LinkHistory(c, "db_query", row.ID)
 	go h.db.Create(&row)
 }
-
 
 func lastLines(lines []string, n int) []string {
 	if len(lines) > n {

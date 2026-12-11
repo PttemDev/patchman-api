@@ -26,10 +26,13 @@ const (
 	SigCollision      = "collision"
 	// SigUnverifiedFixes: posted findings and new commits, but no fix check yet (P4.a).
 	SigUnverifiedFixes = "unverifiedFixes"
+	// SigAuthorReplied: the MR author answered last on an open posted
+	// finding's thread — the reviewer's move (2026-12-08).
+	SigAuthorReplied = "authorReplied"
 )
 
 // AllSignals in display order.
-var AllSignals = []string{SigStuck, SigUnverifiedFixes, SigAwaitingReview, SigNoJira, SigJiraMismatch, SigNoTests, SigLarge, SigCollision, SigAIAssisted}
+var AllSignals = []string{SigStuck, SigAuthorReplied, SigUnverifiedFixes, SigAwaitingReview, SigNoJira, SigJiraMismatch, SigNoTests, SigLarge, SigCollision, SigAIAssisted}
 
 // MRFacts is what the radar knows about one MR.
 type MRFacts struct {

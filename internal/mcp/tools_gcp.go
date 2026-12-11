@@ -38,6 +38,7 @@ type pubsubPeekIn struct {
 	gcpCredIn
 	Subscription string `json:"subscription"`
 	Max          int    `json:"max,omitempty" jsonschema:"1-100, default 10"`
+	shapeIn
 }
 
 type gcpLogsIn struct {
@@ -45,8 +46,9 @@ type gcpLogsIn struct {
 	Filter    string `json:"filter,omitempty" jsonschema:"Cloud Logging query language, e.g. severity>=ERROR AND resource.type=\"k8s_container\""`
 	From      string `json:"from,omitempty" jsonschema:"RFC 3339 start (default: an hour ago)"`
 	To        string `json:"to,omitempty" jsonschema:"RFC 3339 end"`
-	PageSize  int    `json:"pageSize,omitempty" jsonschema:"max entries, default 200"`
+	PageSize  int    `json:"pageSize,omitempty" jsonschema:"max entries (default 30, or 200 with detail=full)"`
 	PageToken string `json:"pageToken,omitempty"`
+	shapeIn
 }
 
 func gcpPath(id, suffix string, v url.Values) string {
@@ -99,12 +101,17 @@ func registerGCPTools(s *mcpsdk.Server, c *caller) {
 			}
 			return c.callCtx(ctx, "GET", gcpPath(in.CredentialID, "/pubsub/subscriptions", v), nil)
 		})
-	regCtx(s, "pubsub_peek", "Look at up to max messages waiting on a subscription without consuming them: they are pulled and handed straight back, so they will be delivered again (as redelivered). Each peek counts as a delivery attempt — with a dead-letter policy, repeated peeks can move a message to the dead-letter topic.",
+	regShaped(s, "pubsub_peek", "Look at up to max messages waiting on a subscription without consuming them: they are pulled and handed straight back, so they will be delivered again (as redelivered). Each peek counts as a delivery attempt — with a dead-letter policy, repeated peeks can move a message to the dead-letter topic.",
+		pubsubShape,
 		func(ctx context.Context, in pubsubPeekIn) (int, string) {
 			return c.callCtx(ctx, "POST", gcpPath(in.CredentialID, "/pubsub/peek", projQuery(in.Project)), map[string]any{"subscription": in.Subscription, "max": in.Max})
 		})
-	regCtx(s, "gcp_logs_search", "Search Cloud Logging, newest first: timestamp, severity, log, resource, message (+ structured payload). Read-only.",
+	regShaped(s, "gcp_logs_search", "Search Cloud Logging, newest first: timestamp, severity, log, resource, message (+ structured payload). Read-only.",
+		gcpLogsShape,
 		func(ctx context.Context, in gcpLogsIn) (int, string) {
+			if in.PageSize == 0 && in.detail() != "full" {
+				in.PageSize = 30
+			}
 			return c.callCtx(ctx, "POST", gcpPath(in.CredentialID, "/logging/entries", nil), map[string]any{
 				"project": in.Project, "filter": in.Filter, "from": in.From, "to": in.To, "pageSize": in.PageSize, "pageToken": in.PageToken})
 		})

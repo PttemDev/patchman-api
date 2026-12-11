@@ -38,6 +38,20 @@ func TestComputeReadiness(t *testing.T) {
 		{"rebase", func(in *ReadinessIn) { in.NeedsRebase = true }, ReadyRed, BallAuthor, "merge", StateRed},
 		{"threads", func(in *ReadinessIn) { in.UnresolvedThreads = bp(true) }, ReadyRed, BallAuthor, "merge", StateRed},
 		{"threads unknown", func(in *ReadinessIn) { in.UnresolvedThreads = nil }, ReadyYellow, BallReady, "merge", StateGray},
+		// D4: the author answered last — the reviewer's move; the checklist stays red.
+		{"threads answered", func(in *ReadinessIn) { in.UnresolvedThreads, in.ThreadsAnswered = bp(true), true }, ReadyRed, BallReviewer, "merge", StateRed},
+		{"not fixed, answered", func(in *ReadinessIn) {
+			in.UnresolvedThreads, in.ThreadsAnswered, in.NotFixed, in.AuthorAnswered = bp(true), true, 1, 1
+		}, ReadyRed, BallReviewer, "findings", StateRed},
+		{"one of two answered", func(in *ReadinessIn) {
+			in.UnresolvedThreads, in.NotFixed, in.PostedAtHead, in.AuthorAnswered = bp(true), 1, 1, 1
+		}, ReadyRed, BallAuthor, "findings", StateRed},
+		{"answered, other thread open", func(in *ReadinessIn) {
+			in.UnresolvedThreads, in.NotFixed, in.AuthorAnswered = bp(true), 1, 1
+		}, ReadyRed, BallAuthor, "merge", StateRed},
+		{"answered but conflict", func(in *ReadinessIn) {
+			in.UnresolvedThreads, in.ThreadsAnswered, in.HasConflicts = bp(true), true, true
+		}, ReadyRed, BallAuthor, "merge", StateRed},
 		{"tests failed", func(in *ReadinessIn) { in.TestsFailedHead = 1 }, ReadyRed, BallAuthor, "tests", StateRed},
 		{"tests partly ran", func(in *ReadinessIn) { in.TestsRanAtHead = 1 }, ReadyYellow, BallTests, "tests", StateGray},
 		{"no tests", func(in *ReadinessIn) { in.TestsExecutable, in.TestsRanAtHead = 0, 0 }, ReadyYellow, BallReady, "tests", StateGray},

@@ -73,8 +73,8 @@ func readinessFrom(m *radarMR, rows []*models.MRReview, t mrTests, now time.Time
 	in := qalink.ReadinessIn{
 		Draft: m.Draft, Pipeline: m.Pipeline, HasConflicts: m.HasConflicts,
 		NeedsRebase:       m.DetailedMergeStatus == "need_rebase",
-		UnresolvedThreads: m.UnresolvedThreads,
-		TestsExecutable:   t.executable, TestsManual: t.manual, TestsRanAtHead: t.ranAtHead, TestsFailedHead: t.failedAtHead,
+		UnresolvedThreads: m.UnresolvedThreads, ThreadsAnswered: m.threadsAnswered,
+		TestsExecutable: t.executable, TestsManual: t.manual, TestsRanAtHead: t.ranAtHead, TestsFailedHead: t.failedAtHead,
 	}
 	if m.ApprovalsGiven != nil {
 		n := 0
@@ -112,6 +112,9 @@ func readinessFrom(m *radarMR, rows []*models.MRReview, t mrTests, now time.Time
 						in.ApprovedUnposted++
 					case f.FindingOpen():
 						in.PostedAtHead++
+						if m.repliedNotes[f.NoteID] {
+							in.AuthorAnswered++
+						}
 					}
 				}
 			}
@@ -124,6 +127,9 @@ func readinessFrom(m *radarMR, rows []*models.MRReview, t mrTests, now time.Time
 			switch {
 			case f.VerifiedSHA == m.HeadSHA && f.Status == "posted" && !f.Resolved && (f.Verdict == "not_fixed" || f.Verdict == "partly"):
 				in.NotFixed++
+				if m.repliedNotes[f.NoteID] {
+					in.AuthorAnswered++
+				}
 			case f.VerifiedSHA == m.HeadSHA:
 				// judged at head: fixed / obsolete, or carried into the round
 			case f.FindingOpen() || (carriesForward(f) && !fullAtHead):
@@ -257,6 +263,12 @@ func (h *QARadarHandler) MRTimeline(c *gin.Context) {
 		m.JiraKey = qalink.ExtractJiraKey(m.Title, m.SourceBranch, m.description, []string{lc.link.JiraProjectKey}, lc.link.KeyPattern)
 	}
 	h.attachReviews([]*radarMR{m})
+	// The turn matches the radar's: threads the author answered last are the
+	// reviewer's move (D4), unless the space turned the signal off.
+	if !radarSettings(loadQASettings(h.db, userID, lc.ws)).Disabled[qalink.SigAuthorReplied] {
+		m.f = lc.f
+		h.attachReplies(ctx, []*radarMR{m})
+	}
 	h.attachReadiness([]*radarMR{m}, userID, lc.ws)
 
 	// Rounds: GitLab's MR versions (one per push, with its base); GitHub /

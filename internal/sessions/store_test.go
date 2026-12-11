@@ -124,3 +124,34 @@ func TestLegacyTokensCutOff(t *testing.T) {
 		t.Fatalf("single revoke must not cut legacy tokens: %v", err)
 	}
 }
+
+// The nameless rows in-process MCP calls used to open (one per tool call) are
+// purged; real devices — and a row that was ever used — stay.
+func TestPurgeInProcess(t *testing.T) {
+	s := testStore(t, 0)
+	junk1, _ := s.Create("u1", "", inProcessIP, "")
+	junk2, _ := s.Create("u2", "", inProcessIP, "")
+	laptop, _ := s.Create("u1", "PatchMan/1.80 mac", "192.168.25.1", "1.80.0")
+	bare, _ := s.Create("u1", "", "10.0.0.9", "") // nameless but a real address
+	used, _ := s.Create("u1", "", inProcessIP, "")
+	s.db.Model(&models.UserSession{}).Where("id = ?", used).Update("last_seen_at", time.Now().Add(time.Minute))
+
+	n, err := PurgeInProcess(s.db)
+	if err != nil || n != 2 {
+		t.Fatalf("purge: n=%d err=%v, want 2", n, err)
+	}
+	var left []string
+	s.db.Model(&models.UserSession{}).Order("id").Pluck("id", &left)
+	keep := map[string]bool{laptop: true, bare: true, used: true}
+	if len(left) != len(keep) {
+		t.Fatalf("left %v, want %v", left, keep)
+	}
+	for _, id := range left {
+		if id == junk1 || id == junk2 || !keep[id] {
+			t.Fatalf("unexpected row %s left", id)
+		}
+	}
+	if n, err := PurgeInProcess(s.db); err != nil || n != 0 {
+		t.Fatalf("second purge: n=%d err=%v, want 0", n, err)
+	}
+}
