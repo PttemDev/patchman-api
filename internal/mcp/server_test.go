@@ -168,8 +168,8 @@ func TestListTools(t *testing.T) {
 	for _, tl := range res.Tools {
 		got[tl.Name] = true
 	}
-	if len(got) != 162 {
-		t.Errorf("tool count = %d, want 162", len(got))
+	if len(got) != 163 {
+		t.Errorf("tool count = %d, want 163", len(got))
 	}
 	for _, want := range []string{
 		"list_collections", "create_collection", "update_collection", "delete_collection",
@@ -189,7 +189,7 @@ func TestListTools(t *testing.T) {
 		"redis_scan_keys", "redis_get", "redis_key_meta", "redis_command",
 		"kafka_topics", "kafka_brokers", "kafka_groups", "kafka_lag", "kafka_consume",
 		"s3_list_buckets", "s3_list_objects", "s3_get_object",
-		"k8s_contexts", "k8s_overview", "k8s_list_resources", "k8s_get_resource",
+		"k8s_contexts", "k8s_overview", "k8s_list_resources", "k8s_get_resource", "k8s_pod_logs",
 		"list_git_connections", "git_repos", "git_file",
 		"git_merge_requests", "git_merge_request", "git_merge_request_changes",
 		"git_merge_request_notes", "git_create_merge_request_note", "git_approve_merge_request",

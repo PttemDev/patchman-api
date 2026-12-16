@@ -22,7 +22,7 @@ run with `-v`) logs the numbers and fails when a budget is exceeded:
 
 | What | Budget | Measured (2026-12-07) |
 |---|---|---|
-| Full `tools/list` | 116 KB | 113.4 KB (~28K tokens) |
+| Full `tools/list` | 116 KB | 115.2 KB (~29K tokens, 2026-12-16) |
 | Instructions | 6 KB | 5.4 KB |
 | Lean `tools/list` + lean instructions | 16 KB | 15.8 KB hosted, 15.1 KB desktop (~3.9K tokens) |
 | Worst `find_tools` reply (default limit / limit 10) | 10 KB / 14 KB | 9.7 KB / 12.9 KB ("kafka lag": 3.7 KB) |
@@ -81,7 +81,7 @@ Rules:
 3. **Annotate it** in `internal/mcp/annotations.go` (`readRemote`, destructive, …).
    `TestEveryToolAnnotated` fails otherwise. If it's an everyday tool, consider `leanCore` in `lean.go`;
    otherwise make sure `find_tools` finds it by its obvious keywords (`TestFindToolsRanksAndCarriesSchema`).
-4. **Update the tool count** in `server_test.go` (currently 162) and add the name to the expected-tools
+4. **Update the tool count** in `server_test.go` (currently 163) and add the name to the expected-tools
    list there.
 5. **Keep the reply small.** Return what an agent needs, not the raw upstream payload:
    - `compactServiceMap` turns a graph into lines.
