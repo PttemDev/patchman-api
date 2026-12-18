@@ -166,6 +166,8 @@ Re-checked for 1.82.0 (December 2026): `go build ./...`, `go vet ./...` and `go 
 
 Re-checked for 1.85.0 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.82.0 (1.83.0 to 1.85.0) were scanned for secrets, internal hostnames and personal names. Security fixes: an AI agent could read a secret environment variable through `update_environment`'s reply, by sending a secret back as `***` without its secret flag, or when a variable held a number or true/false; all three are fixed, and a variables list that can't be read is never shown. New endpoints (`/audit-logs/facets`, `/git/connections/:id/branch_access`, CR + QA thread replies, decisions, re-check and finish) were reviewed for access checks. MCP lean mode's `call_tool` dispatches to the real tool, so token scopes and confirmations apply unchanged. AI agent (MCP) calls no longer open device sessions.
 
+Re-checked for 1.85.1 (December 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.85.0 (community PR #1: the read-only `k8s_pod_logs` MCP tool, 163 MCP tools) were reviewed and scanned for secrets, internal hostnames and personal names. The tool goes through the existing `/api/k8s/:id/logs` endpoint, so connection access, allowed namespaces and the audit log apply unchanged; it never follows a live stream.
+
 Re-checked for 1.79.0 (November 2026): `go build ./...`, `go vet ./...` and `go test ./...` pass, and the changes since 1.78.5 (OpenSearch Dashboards tenants for data views and Discover) were scanned for secrets, internal hostnames and personal names. `govulncheck` was not re-run for this version.
 
 Build with Go 1.26.11 or newer. Older patch releases of the standard library contain known vulnerabilities.
