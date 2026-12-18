@@ -551,7 +551,164 @@ type k8sGetResourceIn struct {
 	Namespace string `json:"namespace,omitempty" jsonschema:"namespace"`
 }
 
+type k8sPodLogsIn struct {
+	ID        string `json:"id" jsonschema:"Kubernetes connection id"`
+	Context   string `json:"context,omitempty" jsonschema:"kubeconfig context"`
+	Namespace string `json:"namespace" jsonschema:"namespace"`
+	Pod       string `json:"pod" jsonschema:"pod name (k8s_list_resources kind=Pod)"`
+	Container string `json:"container,omitempty" jsonschema:"default: the pod's default container"`
+	TailLines int    `json:"tailLines,omitempty" jsonschema:"last N lines (default 200, max 2000)"`
+	SinceTime string `json:"sinceTime,omitempty" jsonschema:"RFC3339; only lines at/after it"`
+	Previous  bool   `json:"previous,omitempty" jsonschema:"the previous (restarted) container"`
+	Grep      string `json:"grep,omitempty" jsonschema:"keep lines containing this text (case-insensitive)"`
+}
+
+const (
+	podLogsDefaultTail = 200
+	podLogsMaxTail     = 2000
+	podLogsMaxLine     = 2000                   // chars kept per line
+	podLogsBudget      = maxReplyBytes - 8*1024 // lines' share of the reply; the rest is the envelope
+)
+
+// podLogsTail clamps the requested tail; "all" is never offered over MCP.
+func podLogsTail(n int) int {
+	if n <= 0 {
+		return podLogsDefaultTail
+	}
+	return min(n, podLogsMaxTail)
+}
+
+// parseLogSSE decodes the /logs SSE body: frames without an event field are
+// log lines (their data: lines joined by "\n", per the SSE spec); connected /
+// done frames and ":" comments are dropped; an error frame ends with its message.
+func parseLogSSE(body string) ([]string, error) {
+	lines := []string{}
+	event, data, hasData := "", []string{}, false
+	dispatch := func() error {
+		switch {
+		case event == "error":
+			var m struct {
+				Message string `json:"message"`
+			}
+			msg := strings.Join(data, "\n")
+			if json.Unmarshal([]byte(msg), &m) == nil && m.Message != "" {
+				msg = m.Message
+			}
+			return fmt.Errorf("%s", msg)
+		case event == "" && hasData:
+			lines = append(lines, strings.Join(data, "\n"))
+		}
+		event, data, hasData = "", data[:0], false
+		return nil
+	}
+	for _, l := range strings.Split(body, "\n") {
+		l = strings.TrimSuffix(l, "\r")
+		field, val, _ := strings.Cut(l, ":")
+		val = strings.TrimPrefix(val, " ")
+		switch {
+		case l == "":
+			if err := dispatch(); err != nil {
+				return lines, err
+			}
+		case field == "": // comment / heartbeat
+		case field == "event":
+			event = val
+		case field == "data":
+			data, hasData = append(data, val), true
+		}
+	}
+	return lines, dispatch()
+}
+
+// podLogsReply filters, cuts and sizes the lines into the tool's reply. Every
+// cut is named in "truncated" with what the agent can do about it.
+func podLogsReply(in k8sPodLogsIn, lines []string, tail int) string {
+	var notes []string
+	if len(lines) >= tail {
+		first := "the first line"
+		if ts, _, ok := strings.Cut(lines[0], " "); ok {
+			first = ts
+		}
+		hint := fmt.Sprintf("call again with a larger tailLines (max %d) to read them", podLogsMaxTail)
+		if tail >= podLogsMaxTail {
+			hint = "this tool cannot read further back"
+		}
+		notes = append(notes, fmt.Sprintf("tail limit of %d lines reached; older lines may exist before %s: %s (sinceTime only moves the start later, it cannot page back)", tail, first, hint))
+		if in.Grep != "" {
+			notes[0] += "; grep searched only these lines"
+		}
+	}
+	// ponytail: substring grep, no regexp; add one if agents need it.
+	if in.Grep != "" {
+		q := strings.ToLower(in.Grep)
+		kept := []string{}
+		for _, l := range lines {
+			if strings.Contains(strings.ToLower(l), q) {
+				kept = append(kept, l)
+			}
+		}
+		lines = kept
+	}
+	cut := 0
+	for i, l := range lines {
+		lines[i] = cutStrings(l, podLogsMaxLine, &cut).(string)
+	}
+	if cut > 0 {
+		notes = append(notes, fmt.Sprintf("%d lines over %d chars were cut (…(+N chars)); the full lines are in the pod log", cut, podLogsMaxLine))
+	}
+	// Keep the newest lines that fit: compactReply's cap would keep the oldest.
+	size, start := 0, len(lines)
+	for start > 0 {
+		b, _ := json.Marshal(lines[start-1]) // escaped size, plus a comma
+		if size+len(b)+1 > podLogsBudget {
+			break
+		}
+		start--
+		size += len(b) + 1
+	}
+	if start > 0 {
+		notes = append(notes, fmt.Sprintf("%d oldest lines dropped to fit the reply size: call again with grep to find them", start))
+		lines = lines[start:]
+	}
+	// ponytail: no repeat grouping (regShaped profile); add one if replies get noisy.
+	out, _ := json.Marshal(map[string]any{"data": map[string]any{
+		"pod": in.Pod, "container": in.Container, "lines": lines, "returned": len(lines),
+		"truncated": strings.Join(notes, "; "),
+	}})
+	return string(out)
+}
+
 func registerK8sTools(s *mcpsdk.Server, c *caller) {
+	regCtx(s, "k8s_pod_logs", "Read a pod's recent log lines with timestamps, like kubectl logs (not a live stream). Read-only."+connNote,
+		func(ctx context.Context, in k8sPodLogsIn) (int, string) {
+			tail := podLogsTail(in.TailLines)
+			v := url.Values{"pod": {in.Pod}, "tailLines": {strconv.Itoa(tail)}, "timestamps": {"true"}}
+			for k, val := range map[string]string{"context": in.Context, "namespace": in.Namespace, "container": in.Container, "sinceTime": in.SinceTime} {
+				if val != "" {
+					v.Set(k, val)
+				}
+			}
+			if in.Previous {
+				v.Set("previous", "true")
+			}
+			code, body := c.callCtx(ctx, "GET", withQuery("/api/k8s/"+url.PathEscape(in.ID)+"/logs", v), nil)
+			if code >= 400 {
+				return code, body
+			}
+			lines, err := parseLogSSE(body)
+			if err != nil {
+				// The stream already answered 200: pick the status from the
+				// message so the next-step hint fits (a missing pod is the
+				// caller's argument, not an unreachable cluster).
+				code := http.StatusBadRequest
+				if looksUnreachable(err.Error()) {
+					code = http.StatusBadGateway
+				}
+				b, _ := json.Marshal(map[string]string{"error": err.Error()})
+				return code, string(b)
+			}
+			return http.StatusOK, podLogsReply(in, lines, tail)
+		})
 	regCtx(s, "k8s_contexts", "List the kubeconfig contexts for a K8s connection (no cluster call). Read-only."+connNote,
 		func(ctx context.Context, in k8sIDIn) (int, string) {
 			return c.callCtx(ctx, "GET", "/api/k8s/"+url.PathEscape(in.ID)+"/contexts", nil)

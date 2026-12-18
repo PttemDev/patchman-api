@@ -97,6 +97,8 @@ func TestFindToolsRanksAndCarriesSchema(t *testing.T) {
 		"run_db_query":          "run_db_query",
 		"create test case":      "create_test_case",
 		"elasticsearch mapping": "es_mapping",
+		"pod logs":              "k8s_pod_logs",
+		"kubectl logs":          "k8s_pod_logs",
 	}
 	for q, want := range cases {
 		out := find(t, cs, q)

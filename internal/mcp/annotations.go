@@ -74,7 +74,7 @@ var toolKinds = map[string]toolKind{
 	"kafka_brokers": readRemote, "kafka_topics": readRemote, "kafka_groups": readRemote, "kafka_lag": readRemote,
 	"kafka_consume":   readRemote, // commit-less, no consumer group
 	"s3_list_buckets": readRemote, "s3_list_objects": readRemote, "s3_get_object": readRemote,
-	"k8s_contexts": readRemote, "k8s_overview": readRemote, "k8s_list_resources": readRemote, "k8s_get_resource": readRemote,
+	"k8s_contexts": readRemote, "k8s_overview": readRemote, "k8s_list_resources": readRemote, "k8s_get_resource": readRemote, "k8s_pod_logs": readRemote,
 	"rabbitmq_overview": readRemote, "rabbitmq_queues": readRemote, "rabbitmq_queue": readRemote,
 	"rabbitmq_exchanges": readRemote, "rabbitmq_topology": readRemote,
 	"rabbitmq_peek":      kOpenWorld, // messages are put back but marked redelivered
